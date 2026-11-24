@@ -141,7 +141,7 @@ jobs:
             -DSUNSHINE_PUBLISHER_NAME="LizardByte" \
             -DSUNSHINE_PUBLISHER_WEBSITE="https://app.lizardbyte.dev" \
             -DSUNSHINE_PUBLISHER_ISSUE_URL="https://app.lizardbyte.dev/support" \
-            -DAPPLE_CODESIGN_IDENTITY="${APPLE_CODESIGN_IDENTITY}"
+            -DSUNSHINE_CODESIGN_IDENTITY="${APPLE_CODESIGN_IDENTITY:--}"
 
       - name: Build
         run: |

@@ -43,6 +43,8 @@ endif()
 if(APPLE)
     option(SUNSHINE_CONFIGURE_PORTFILE
             "Configure macOS Portfile. Recommended to use with SUNSHINE_CONFIGURE_ONLY" OFF)
+    set(SUNSHINE_CODESIGN_IDENTITY "-" CACHE STRING
+            "macOS code signing identity, e.g. 'Developer ID Application: Name (TEAMID)'. The default \"-\" signs ad-hoc.")
 elseif(UNIX)  # Linux
     option(SUNSHINE_BUILD_APPIMAGE
             "Enable an AppImage build." OFF)

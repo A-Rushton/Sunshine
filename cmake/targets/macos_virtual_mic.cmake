@@ -38,3 +38,19 @@ target_compile_options(sunshine_virtual_mic PRIVATE ${SUNSHINE_COMPILE_OPTIONS})
 target_link_libraries(sunshine_virtual_mic PRIVATE
         "-framework CoreAudio"
         "-framework CoreFoundation")
+
+# coreaudiod refuses to load an unsigned plugin, so sign it as part of the build.
+add_custom_command(TARGET sunshine_virtual_mic POST_BUILD
+        COMMENT "Signing virtual microphone plugin"
+        COMMAND /usr/bin/codesign --force --sign "${SUNSHINE_CODESIGN_IDENTITY}" "$<TARGET_BUNDLE_DIR:sunshine_virtual_mic>"
+        VERBATIM)
+
+# Embed the plugin so the app can install it from its own bundle.
+add_dependencies(sunshine sunshine_virtual_mic)
+add_custom_command(TARGET sunshine_virtual_mic POST_BUILD
+        COMMENT "Copying virtual microphone plugin to build tree"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_bundle_resources_dir}"
+        COMMAND "${CMAKE_COMMAND}" -E remove_directory "${_bundle_resources_dir}/${SUNSHINE_VMIC_BUNDLE_NAME}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory
+                "$<TARGET_BUNDLE_DIR:sunshine_virtual_mic>" "${_bundle_resources_dir}/${SUNSHINE_VMIC_BUNDLE_NAME}"
+        VERBATIM)

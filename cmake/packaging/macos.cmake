@@ -9,8 +9,6 @@ if (SUNSHINE_BUILD_HOMEBREW)
          DESTINATION "${CMAKE_BINARY_DIR}/assets")
 else()
     # .app build
-    set(APPLE_CODESIGN_IDENTITY "" CACHE STRING "Codesign identity, e.g. 'Developer ID Application: Name (TEAMID)'")
-
     # Build an .app
     set(CMAKE_MACOSX_BUNDLE YES)
 
@@ -57,6 +55,12 @@ qt6_deploy_runtime_dependencies(
             PATTERN ".DS_Store" EXCLUDE
             PATTERN "._*" EXCLUDE)
 
+    # CoreAudio HAL plugin loaded by coreaudiod
+    install(DIRECTORY "$<TARGET_BUNDLE_DIR:sunshine_virtual_mic>"
+            DESTINATION "${MAC_BUNDLE_RESOURCES}"
+            COMPONENT Runtime
+            USE_SOURCE_PERMISSIONS)
+
     # Pull in non-system dylibs for a self-contained .app
     install(CODE "
         set(_app \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_PROJECT_NAME}.app\")
@@ -91,6 +95,20 @@ qt6_deploy_runtime_dependencies(
             message(FATAL_ERROR \"codesign failed to remove existing signatures\")
         endif()
 
+        # Removing signatures above also strips the nested plugin, which coreaudiod will not load unsigned.
+        set(_vmic_driver \"\${_app}/Contents/Resources/${SUNSHINE_VMIC_BUNDLE_NAME}\")
+        set(_vmic_sign_options --force)
+        if(\"\$ENV{SHOULD_SIGN}\" STREQUAL \"true\")
+          list(APPEND _vmic_sign_options --timestamp --options=runtime)
+        endif()
+        execute_process(COMMAND /usr/bin/codesign
+            --sign \"${SUNSHINE_CODESIGN_IDENTITY}\" \${_vmic_sign_options} \"\${_vmic_driver}\"
+            RESULT_VARIABLE rc_vmic
+        )
+        if(NOT rc_vmic EQUAL 0)
+            message(FATAL_ERROR \"codesign failed while signing virtual microphone plugin\")
+        endif()
+
         # SHOULD_SIGN is set only when publish_release is true or when manually building
         if(\"\$ENV{SHOULD_SIGN}\" STREQUAL \"true\")
           # Sign bundled frameworks and plugins before signing the app itself.
@@ -110,7 +128,7 @@ qt6_deploy_runtime_dependencies(
 
               foreach(item IN LISTS _sign_items)
                   execute_process(COMMAND /usr/bin/codesign --verbose=2
-                      --sign \"${APPLE_CODESIGN_IDENTITY}\" \"\${item}\"
+                      --sign \"${SUNSHINE_CODESIGN_IDENTITY}\" \"\${item}\"
                       --force --timestamp --options=runtime
                       RESULT_VARIABLE rc2
                   )
@@ -122,7 +140,7 @@ qt6_deploy_runtime_dependencies(
 
           # Sign the app last
           execute_process(COMMAND /usr/bin/codesign --verbose=2
-              --sign \"${APPLE_CODESIGN_IDENTITY}\" \"\${_app}\"
+              --sign \"${SUNSHINE_CODESIGN_IDENTITY}\" \"\${_app}\"
               --entitlements \"${APPLE_ENTITLEMENTS_FILE}\"
               --force --timestamp --options=runtime
               RESULT_VARIABLE rc3
