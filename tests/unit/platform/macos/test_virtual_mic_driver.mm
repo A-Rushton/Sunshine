@@ -124,6 +124,8 @@ namespace {
     std::vector<std::int64_t> captured_sample_times;
     std::atomic<std::size_t> captured_frames {0};
     std::atomic<std::uint64_t> first_onset_host_time {0};
+    std::atomic<bool> feed_stopping {false};
+    std::atomic<std::size_t> frames_captured_before_feed_stop {0};  ///< Frames the mic read while the feed still ran.
   };
 
   bool sample_time_valid(const AudioTimeStamp *time) {
@@ -185,6 +187,9 @@ namespace {
       return noErr;
     }
     const auto first_sample = static_cast<std::int64_t>(input_time->mSampleTime);
+    // The input for this callback was read from the plugin before the callback ran, so if the feed has not yet
+    // been asked to stop, its StopIO cannot have cleared the loopback ring under this buffer.
+    const bool feed_running = !state->feed_stopping.load(std::memory_order_acquire);
     std::size_t count = state->captured_frames.load(std::memory_order_relaxed);
     for (UInt32 frame = 0; frame < frames && count < state->captured.size(); ++frame) {
       const float sample = samples[frame * channels];
@@ -195,6 +200,9 @@ namespace {
       }
     }
     state->captured_frames.store(count, std::memory_order_release);
+    if (feed_running) {
+      state->frames_captured_before_feed_stop.store(count, std::memory_order_relaxed);
+    }
     return noErr;
   }
 }  // namespace
@@ -255,6 +263,7 @@ TEST(VirtualMicDriver, ToneWrittenToFeedArrivesOnMic) {
   const OSStatus feed_started = mic_started == noErr ? AudioDeviceStart(feed, feed_proc) : mic_started;
   if (feed_started == noErr) {
     std::this_thread::sleep_for(kRunDuration);
+    state.feed_stopping.store(true, std::memory_order_release);
     AudioDeviceStop(feed, feed_proc);
   }
   if (mic_started == noErr) {
@@ -298,14 +307,16 @@ TEST(VirtualMicDriver, ToneWrittenToFeedArrivesOnMic) {
   EXPECT_GE(delay, 0);
   EXPECT_LE(delay, kMaxLoopbackLatencyFrames);
 
-  // Every frame from onset until the feed stopped must carry the tone at that same delay: no dropped, repeated or
-  // zero-filled frames and no drift in the delay.
+  // Every frame read from onset until the feed was asked to stop must carry the tone at that same delay: no dropped,
+  // repeated or zero-filled frames and no drift in the delay. Frames after that are excluded because the feed's StopIO
+  // deliberately clears the ring, discarding the final frames still within the loopback lag.
+  const std::size_t continuity_end = state.frames_captured_before_feed_stop.load();
   std::size_t checked = 0;
   std::size_t mismatched = 0;
   std::size_t near_zero_run = 0;
   std::size_t longest_near_zero_run = 0;
   std::int64_t first_mismatch = kNoSampleTime;
-  for (std::size_t i = onset_index; i < captured; ++i) {
+  for (std::size_t i = onset_index; i < continuity_end; ++i) {
     const std::int64_t tone_frame = state.captured_sample_times[i] - delay - tone_start;
     if (tone_frame + tone_start >= tone_end) {
       break;
@@ -323,5 +334,8 @@ TEST(VirtualMicDriver, ToneWrittenToFeedArrivesOnMic) {
   EXPECT_GE(checked, kAnalysisFrames);
   EXPECT_EQ(mismatched, 0U) << "first mismatch at sample time " << first_mismatch << ", delay " << delay << " frames";
   EXPECT_LE(longest_near_zero_run, kMaxNearZeroRun);
+  RecordProperty("loopback_delay_frames", static_cast<int>(delay));
+  RecordProperty("continuity_frames_checked", static_cast<int>(checked));
+  RecordProperty("longest_near_zero_run", static_cast<int>(longest_near_zero_run));
 }
 #endif
