@@ -356,7 +356,6 @@ namespace platf::vmic {
         accepting_ = false;
       }
 
-      std::unique_ptr<feed_device_ops> ops_;
       audio::mic_jitter_buffer_t buffer_;
 
       std::mutex device_mutex_;
@@ -364,6 +363,9 @@ namespace platf::vmic {
 
       std::mutex buffer_mutex_;
       bool accepting_ = false;  ///< Guarded by buffer_mutex_; false while no feed is running, so audio is dropped.
+
+      // Declared last so its destructor unregisters the listener before the members callbacks touch are destroyed.
+      std::unique_ptr<feed_device_ops> ops_;
     };
   }  // namespace
 

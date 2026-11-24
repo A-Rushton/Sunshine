@@ -7,6 +7,7 @@
 #include <array>
 #include <cerrno>
 #include <cstring>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -29,6 +30,10 @@ extern char **environ;
 
 // An empty bundle name would turn "rm -rf <dir>/<name>" into removing the whole HAL directory as root.
 static_assert(sizeof(SUNSHINE_VMIC_BUNDLE_NAME) > 1, "SUNSHINE_VMIC_BUNDLE_NAME must not be empty");
+static_assert(
+  std::string_view {SUNSHINE_VMIC_BUNDLE_NAME}.ends_with(".driver") && sizeof(SUNSHINE_VMIC_BUNDLE_NAME) > sizeof(".driver"),
+  "SUNSHINE_VMIC_BUNDLE_NAME must be a non-empty name ending in .driver"
+);
 static_assert(sizeof(SUNSHINE_VMIC_INSTALL_DIR) > 1, "SUNSHINE_VMIC_INSTALL_DIR must not be empty");
 
 namespace platf::vmic {
@@ -404,6 +409,11 @@ namespace platf::vmic {
       privileged_timeout_ {privileged_timeout},
       ready_timeout_ {ready_timeout} {}
 
+  bool installer_t::plugin_bundled() const {
+    std::error_code ec;
+    return std::filesystem::is_directory(bundled_plugin_, ec);
+  }
+
   installer_t::~installer_t() {
     // jthread requests stop and joins; the runner and readiness poll both honour the stop token.
     std::jthread worker;
@@ -467,8 +477,7 @@ namespace platf::vmic {
   }
 
   void installer_t::run_install(std::stop_token stop) {
-    std::error_code ec;
-    if (!std::filesystem::is_directory(bundled_plugin_, ec)) {
+    if (!plugin_bundled()) {
       BOOST_LOG(error) << "Virtual microphone plugin not found at "sv << bundled_plugin_.string();
       finish("Virtual microphone plugin not found in the Sunshine app bundle.");
       return;
@@ -551,6 +560,7 @@ namespace platf::vmic {
       finish(detail.empty() ? "Uninstall failed."s : "Uninstall failed: "s + detail);
       return;
     }
+    BOOST_LOG(info) << "Virtual microphone plugin uninstalled"sv;
     finish(std::nullopt);
   }
 

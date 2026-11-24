@@ -111,6 +111,11 @@ namespace platf::vmic {
      */
     virtual_mic_status_e status() const;
 
+    /**
+     * @return True if this build ships a plugin to install; Homebrew builds do not.
+     */
+    bool plugin_bundled() const;
+
   private:
     bool begin(job_e job);
     void run_install(std::stop_token stop);

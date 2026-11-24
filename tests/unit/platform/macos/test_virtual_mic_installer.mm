@@ -369,6 +369,7 @@ namespace {
     EXPECT_EQ(fake.call_count(), 0u);
     ASSERT_TRUE(installer->last_error().has_value());
     EXPECT_EQ(*installer->last_error(), "Virtual microphone plugin not found in the Sunshine app bundle.");
+    EXPECT_FALSE(installer->plugin_bundled());
   }
 
   TEST_F(VirtualMicInstaller, InstalledButNotLoadedReported) {

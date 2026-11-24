@@ -2371,6 +2371,7 @@ namespace confighttp {
 #endif
 
   namespace {
+#ifdef __APPLE__
     /**
      * @brief Send a JSON body with an explicit HTTP status.
      *
@@ -2386,7 +2387,6 @@ namespace confighttp {
       response->write(code, output_tree.dump(), headers);
     }
 
-#ifdef __APPLE__
     /**
      * @brief Return the virtual microphone installer used by the Web UI.
      *
@@ -2409,6 +2409,9 @@ namespace confighttp {
      */
     nlohmann::json build_virtual_mic_status(const platf::vmic::installer_t &installer) {
       nlohmann::json output_tree;
+      if (!installer.plugin_bundled()) {
+        return {{"supported", false}};
+      }
       output_tree["supported"] = true;
       output_tree["state"] = platf::vmic::status_name(installer.status());
       output_tree["job"] = platf::vmic::job_name(installer.job());

@@ -239,6 +239,7 @@ static OSStatus device_property(const vmic_device_t *device, const AudioObjectPr
     case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
       PUT_SCALAR(UInt32, 0);
     case kAudioDevicePropertyLatency:
+      PUT_SCALAR(UInt32, device->is_hidden == 0 && address->mScope == kAudioObjectPropertyScopeInput ? VMIC_LOOPBACK_OFFSET_FRAMES : 0);
     case kAudioDevicePropertySafetyOffset:
       PUT_SCALAR(UInt32, 0);
     case kAudioDevicePropertyNominalSampleRate:
@@ -563,7 +564,7 @@ static OSStatus vmic_stop_io(AudioServerPlugInDriverRef driver, AudioObjectID de
   if (g_io_running[device_index(device)] == 0) {
     result = kAudioHardwareIllegalOperationError;
   } else if (--g_io_running[device_index(device)] == 0) {
-    // Once both devices have stopped the ring is empty, so a re-anchored timeline never matches stale stamps.
+    // Clearing when this device stops discards its tail, so a re-anchored timeline never matches stale stamps.
     vmic_ring_clear(&g_ring);
   }
   pthread_mutex_unlock(&g_state_mutex);
