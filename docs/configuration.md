@@ -939,31 +939,6 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
-### mic_passthrough
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td colspan="2">
-            Allow a connected Moonlight client to send its microphone to this host as the Sunshine Microphone device.
-            Requires the virtual microphone to be installed (Troubleshooting -> Virtual Microphone).
-            @note{This option is only supported on macOS.}
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colspan="2">@code{}
-            enabled
-            @endcode</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td colspan="2">@code{}
-            mic_passthrough = disabled
-            @endcode</td>
-    </tr>
-</table>
-
 ### external_audio
 
 <table>
@@ -994,6 +969,31 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td colspan="2">@code{}
             external_audio = enabled
             audio_sink = My Streaming Mix
+            @endcode</td>
+    </tr>
+</table>
+
+### mic_passthrough
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Allow a connected Moonlight client to send its microphone to this host as the Sunshine Microphone device.
+            Requires the virtual microphone to be installed (Troubleshooting -> Virtual Microphone).
+            @note{This option is only supported on macOS.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            mic_passthrough = disabled
             @endcode</td>
     </tr>
 </table>
