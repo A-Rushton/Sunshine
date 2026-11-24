@@ -146,10 +146,11 @@ protected:
         while (runner->block && !stop.stop_requested()) {
           runner->cv.wait_for(lock, std::chrono::milliseconds(5));
         }
-        return platf::vmic::privileged_result {0, false, ""};
+        return platf::vmic::privileged_result {0, false, "", std::string {platf::vmic::success_marker}};
       },
-      [] {
-        return platf::virtual_mic_status_e::not_installed;
+      [runner = vmic_runner] {
+        std::lock_guard lock {runner->mutex};
+        return runner->calls > 0 ? platf::virtual_mic_status_e::ready : platf::virtual_mic_status_e::not_installed;
       },
       std::chrono::seconds {120},
       std::chrono::milliseconds {0}
@@ -797,10 +798,29 @@ TEST_F(ConfigHttpTest, VirtualMicInstallReturns409WhenBusy) {
   const auto uninstall = client->request("POST", "/virtual-mic-uninstall-test", "", authenticated_json_headers());
   EXPECT_EQ(uninstall->status_code, "409 Conflict");
 
+  // The rejected requests must not have touched the first job.
+  EXPECT_EQ(vmic_runner_calls(), 1);
+  EXPECT_EQ(vmic_installer->job(), platf::vmic::job_e::installing);
+
   {
     std::lock_guard lock {vmic_runner->mutex};
     vmic_runner->block = false;
+    vmic_runner->cv.notify_all();
   }
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (vmic_installer->job() != platf::vmic::job_e::idle && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  EXPECT_EQ(vmic_installer->job(), platf::vmic::job_e::idle);
+  EXPECT_EQ(vmic_installer->last_error(), std::nullopt);
+  EXPECT_EQ(vmic_runner_calls(), 1);
+
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  const auto status = nlohmann::json::parse(client->request("GET", "/virtual-mic-status-test", "", headers)->content.string());
+  EXPECT_EQ(status.at("state"), "ready");
+  EXPECT_EQ(status.at("job"), "idle");
+  EXPECT_TRUE(status.at("last_error").is_null());
 }
 #else
 TEST_F(ConfigHttpTest, VirtualMicInstallReturns400WhenUnsupported) {

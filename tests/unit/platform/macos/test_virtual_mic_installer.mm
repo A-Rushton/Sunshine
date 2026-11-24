@@ -37,7 +37,7 @@ namespace {
     std::mutex mutex;
     std::condition_variable cv;
     std::vector<std::string> commands;
-    privileged_result result {0, false, ""};
+    privileged_result result {0, false, "", std::string {platf::vmic::success_marker}};
     bool block = false;
     bool entered = false;
 
@@ -213,7 +213,7 @@ namespace {
   }
 
   TEST_F(VirtualMicInstaller, InstallNeverCopiesDirectlyOntoDestination) {
-    const auto cmd = platf::vmic::install_command(source, dest());
+    const auto cmd = platf::vmic::install_command(source, dest()).value();
     const auto quoted_dest = platf::vmic::shell_quote(dest());
     const auto quoted_tmp = platf::vmic::shell_quote(dest() + ".tmp");
     // The copy targets the .tmp path, and the destination is only ever the target of a rename.
@@ -276,7 +276,7 @@ namespace {
     ASSERT_TRUE(wait_idle(*installer));
     ASSERT_TRUE(installer->last_error().has_value());
 
-    fake.result = {0, false, ""};
+    fake.result = {0, false, "", std::string {platf::vmic::success_marker}};
     fake.block = true;
     fake.entered = false;
     ASSERT_TRUE(installer->begin_install());
@@ -304,6 +304,61 @@ namespace {
 
     ASSERT_TRUE(installer->last_error().has_value());
     EXPECT_NE(installer->last_error()->find("No space left on device"), std::string::npos) << *installer->last_error();
+  }
+
+  // Sunshine's global waitpid(-1) reaper can steal osascript's exit status, so a failed command may be
+  // reported with exit code 0 (old ECHILD handling) or -1 (unknown). Only the success marker may count.
+  TEST_F(VirtualMicInstaller, ExitStatusLostToExternalReaperIsNotSuccess) {
+    for (const int lost_exit_code : {0, -1}) {
+      fake.result = {lost_exit_code, false, "", ""};
+      auto installer = make();  // status_fn reports ready once the runner was called
+      ASSERT_TRUE(installer->begin_install());
+      ASSERT_TRUE(wait_idle(*installer));
+      ASSERT_TRUE(installer->last_error().has_value()) << lost_exit_code;
+      EXPECT_EQ(installer->last_error()->rfind("Installation failed", 0), 0u) << *installer->last_error();
+
+      ASSERT_TRUE(installer->begin_uninstall());
+      ASSERT_TRUE(wait_idle(*installer));
+      ASSERT_TRUE(installer->last_error().has_value()) << lost_exit_code;
+      EXPECT_EQ(installer->last_error()->rfind("Uninstall failed", 0), 0u) << *installer->last_error();
+    }
+  }
+
+  TEST_F(VirtualMicInstaller, MarkerWithUnknownExitStatusIsSuccess) {
+    fake.result = {-1, false, "", std::string {platf::vmic::success_marker} + "\n"};
+    auto installer = make();
+    ASSERT_TRUE(installer->begin_install());
+    ASSERT_TRUE(wait_idle(*installer));
+    EXPECT_EQ(installer->last_error(), std::nullopt);
+  }
+
+  TEST_F(VirtualMicInstaller, CommandsPrintSuccessMarkerLast) {
+    const std::string tail = "; /bin/echo " + std::string {platf::vmic::success_marker};
+    const auto install = platf::vmic::install_command(source, dest()).value();
+    const auto uninstall = platf::vmic::uninstall_command(dest()).value();
+    EXPECT_TRUE(install.ends_with(tail)) << install;
+    EXPECT_TRUE(uninstall.ends_with(tail)) << uninstall;
+    EXPECT_EQ(install.find(platf::vmic::success_marker), install.size() - platf::vmic::success_marker.size());
+  }
+
+  TEST_F(VirtualMicInstaller, CommandBuildersRejectUnexpectedDestination) {
+    static_assert(sizeof(SUNSHINE_VMIC_BUNDLE_NAME) > 1);
+    EXPECT_TRUE(platf::vmic::is_expected_install_path(dest()));
+    const std::vector<std::filesystem::path> bad {
+      "",
+      "/",
+      SUNSHINE_VMIC_INSTALL_DIR,
+      std::string {SUNSHINE_VMIC_INSTALL_DIR} + "/",
+      std::string {SUNSHINE_VMIC_INSTALL_DIR} + "/../HAL/" SUNSHINE_VMIC_BUNDLE_NAME,
+      std::string {SUNSHINE_VMIC_INSTALL_DIR} + "/Other.driver",
+      "/tmp/" SUNSHINE_VMIC_BUNDLE_NAME,
+      std::string {SUNSHINE_VMIC_INSTALL_DIR} + "/" SUNSHINE_VMIC_BUNDLE_NAME "/",
+    };
+    for (const auto &path : bad) {
+      EXPECT_FALSE(platf::vmic::is_expected_install_path(path)) << path;
+      EXPECT_EQ(platf::vmic::install_command(source, path), std::nullopt) << path;
+      EXPECT_EQ(platf::vmic::uninstall_command(path), std::nullopt) << path;
+    }
   }
 
   TEST_F(VirtualMicInstaller, MissingBundledPluginFailsFast) {
@@ -338,6 +393,7 @@ namespace {
 
     // AppleScript layer: the literal must decode back to exactly the shell command.
     const auto script = platf::vmic::privileged_applescript(cmd);
+    ASSERT_FALSE(cmd.empty());
     const std::string prefix = "do shell script ";
     const std::string suffix = " with administrator privileges";
     ASSERT_EQ(script.rfind(prefix, 0), 0u) << script;

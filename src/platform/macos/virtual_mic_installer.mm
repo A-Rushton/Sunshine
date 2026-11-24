@@ -27,12 +27,16 @@
 
 extern char **environ;
 
+// An empty bundle name would turn "rm -rf <dir>/<name>" into removing the whole HAL directory as root.
+static_assert(sizeof(SUNSHINE_VMIC_BUNDLE_NAME) > 1, "SUNSHINE_VMIC_BUNDLE_NAME must not be empty");
+static_assert(sizeof(SUNSHINE_VMIC_INSTALL_DIR) > 1, "SUNSHINE_VMIC_INSTALL_DIR must not be empty");
+
 namespace platf::vmic {
   using namespace std::literals;
 
   namespace {
     constexpr int kUserCancelled = -128;
-    constexpr std::size_t kMaxStderr = 16 * 1024;
+    constexpr std::size_t kMaxOutput = 16 * 1024;
     constexpr std::size_t kMaxErrorDetail = 512;
     constexpr auto kReadyPollInterval = 100ms;
     constexpr auto kTerminateGrace = 2s;
@@ -68,24 +72,25 @@ namespace platf::vmic {
       }
     };
 
-    /**
-     * @brief Non-blocking reap of the child. Returns true once it has exited.
-     */
-    bool try_reap(pid_t pid, int &status) {
+    enum class reap_e {
+      running,  ///< Still our unreaped child, so its pid and process group cannot have been reused.
+      exited,  ///< Reaped by us; status is valid.
+      gone,  ///< Reaped by someone else (ECHILD); status is unknown.
+    };
+
+    reap_e try_reap(pid_t pid, int &status) {
       for (;;) {
         const pid_t r = ::waitpid(pid, &status, WNOHANG);
         if (r == pid) {
-          return true;
+          return reap_e::exited;
         }
-        if (r == -1 && errno == EINTR) {
+        if (r == 0) {
+          return reap_e::running;
+        }
+        if (errno == EINTR) {
           continue;
         }
-        if (r == -1) {
-          // ECHILD: already reaped elsewhere; treat as gone.
-          status = 0;
-          return true;
-        }
-        return false;
+        return reap_e::gone;
       }
     }
 
@@ -94,8 +99,8 @@ namespace platf::vmic {
       for (;;) {
         const ssize_t n = ::read(fd, buffer.data(), buffer.size());
         if (n > 0) {
-          if (out.size() < kMaxStderr) {
-            out.append(buffer.data(), std::min<std::size_t>(static_cast<std::size_t>(n), kMaxStderr - out.size()));
+          if (out.size() < kMaxOutput) {
+            out.append(buffer.data(), std::min<std::size_t>(static_cast<std::size_t>(n), kMaxOutput - out.size()));
           }
           continue;
         }
@@ -107,20 +112,58 @@ namespace platf::vmic {
     }
 
     /**
-     * @brief SIGTERM the osascript process group, then SIGKILL after a grace period, and always reap.
+     * @brief Signal the osascript process group, but only right after confirming it is still our unreaped child.
      */
-    void terminate_and_reap(pid_t pid, int &status) {
-      // Root-owned descendants (the privileged shell) reject our signals with EPERM; only our own processes are affected.
-      ::kill(-pid, SIGTERM);
+    reap_e signal_if_running(pid_t pid, int sig, int &status) {
+      const auto state = try_reap(pid, status);
+      if (state == reap_e::running) {
+        // Root-owned descendants (the privileged shell) reject our signals with EPERM; only our own processes are affected.
+        ::kill(-pid, sig);
+      }
+      return state;
+    }
+
+    /**
+     * @brief SIGTERM the osascript process group, then SIGKILL after a grace period, and reap unless already reaped elsewhere.
+     */
+    reap_e terminate_and_reap(pid_t pid, int &status) {
+      if (const auto state = signal_if_running(pid, SIGTERM, status); state != reap_e::running) {
+        return state;
+      }
       const auto deadline = std::chrono::steady_clock::now() + kTerminateGrace;
       while (std::chrono::steady_clock::now() < deadline) {
-        if (try_reap(pid, status)) {
-          return;
+        if (const auto state = try_reap(pid, status); state != reap_e::running) {
+          return state;
         }
         ::poll(nullptr, 0, 20);
       }
-      ::kill(-pid, SIGKILL);
-      while (::waitpid(pid, &status, 0) == -1 && errno == EINTR) {}
+      if (const auto state = signal_if_running(pid, SIGKILL, status); state != reap_e::running) {
+        return state;
+      }
+      for (;;) {
+        if (::waitpid(pid, &status, 0) == pid) {
+          return reap_e::exited;
+        }
+        if (errno != EINTR) {
+          return reap_e::gone;
+        }
+      }
+    }
+
+    /**
+     * @brief Create a pipe whose read end is non-blocking. Both ends are close-on-exec in Sunshine.
+     */
+    bool make_pipe(fd_t &read_end, fd_t &write_end) {
+      std::array<int, 2> fds {-1, -1};
+      if (::pipe(fds.data()) != 0) {
+        return false;
+      }
+      read_end.fd = fds[0];
+      write_end.fd = fds[1];
+      ::fcntl(read_end.fd, F_SETFD, FD_CLOEXEC);
+      ::fcntl(write_end.fd, F_SETFD, FD_CLOEXEC);
+      ::fcntl(read_end.fd, F_SETFL, ::fcntl(read_end.fd, F_GETFL) | O_NONBLOCK);
+      return true;
     }
 
     /**
@@ -129,21 +172,20 @@ namespace platf::vmic {
     privileged_result run_osascript(const std::string &shell_cmd, std::chrono::seconds timeout, std::stop_token stop) {
       const std::string script = privileged_applescript(shell_cmd);
 
-      std::array<int, 2> pipe_fds {-1, -1};
-      if (::pipe(pipe_fds.data()) != 0) {
+      fd_t out_read;
+      fd_t out_write;
+      fd_t err_read;
+      fd_t err_write;
+      if (!make_pipe(out_read, out_write) || !make_pipe(err_read, err_write)) {
         return {-1, false, "Failed to create a pipe for osascript."};
       }
-      fd_t read_end {pipe_fds[0]};
-      fd_t write_end {pipe_fds[1]};
-      ::fcntl(read_end.fd, F_SETFD, FD_CLOEXEC);
-      ::fcntl(write_end.fd, F_SETFD, FD_CLOEXEC);
-      ::fcntl(read_end.fd, F_SETFL, ::fcntl(read_end.fd, F_GETFL) | O_NONBLOCK);
 
       posix_spawn_file_actions_t actions;
       posix_spawn_file_actions_init(&actions);
       posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-      posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
-      posix_spawn_file_actions_adddup2(&actions, write_end.fd, STDERR_FILENO);
+      // osascript prints the result of do shell script, which is the privileged command's stdout.
+      posix_spawn_file_actions_adddup2(&actions, out_write.fd, STDOUT_FILENO);
+      posix_spawn_file_actions_adddup2(&actions, err_write.fd, STDERR_FILENO);
 
       posix_spawnattr_t attr;
       posix_spawnattr_init(&attr);
@@ -170,48 +212,72 @@ namespace platf::vmic {
       const int spawn_error = ::posix_spawn(&pid, arg0.c_str(), &actions, &attr, argv.data(), environ);
       posix_spawn_file_actions_destroy(&actions);
       posix_spawnattr_destroy(&attr);
-      write_end.reset();
+      out_write.reset();
+      err_write.reset();
       if (spawn_error != 0) {
         return {-1, false, "Failed to start osascript: "s + std::strerror(spawn_error)};
       }
 
+      std::string stdout_text;
       std::string stderr_text;
+      auto read_pipes = [&](int timeout_ms) {
+        std::array<pollfd, 2> pfds {pollfd {out_read.fd, POLLIN, 0}, pollfd {err_read.fd, POLLIN, 0}};
+        std::array<std::string *, 2> sinks {&stdout_text, &stderr_text};
+        std::array<fd_t *, 2> owners {&out_read, &err_read};
+        if (::poll(pfds.data(), pfds.size(), timeout_ms) <= 0) {
+          return;
+        }
+        for (std::size_t i = 0; i < pfds.size(); ++i) {
+          if (pfds[i].fd < 0) {
+            continue;
+          }
+          if (pfds[i].revents & POLLIN) {
+            drain(pfds[i].fd, *sinks[i]);
+          } else if (pfds[i].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+            owners[i]->reset();
+          }
+        }
+      };
+
       int status = 0;
+      reap_e state;
       bool killed = false;
       const auto deadline = std::chrono::steady_clock::now() + timeout;
       for (;;) {
-        pollfd pfd {read_end.fd, POLLIN, 0};
-        const int ready = ::poll(read_end.fd >= 0 ? &pfd : nullptr, read_end.fd >= 0 ? 1 : 0, 50);
-        if (ready > 0) {
-          if (pfd.revents & POLLIN) {
-            drain(read_end.fd, stderr_text);
-          }
-          if (pfd.revents & (POLLHUP | POLLERR | POLLNVAL) && !(pfd.revents & POLLIN)) {
-            read_end.reset();
-          }
-        }
-        if (try_reap(pid, status)) {
+        // poll() ignores negative fds, so closed pipes are skipped.
+        read_pipes(50);
+        state = try_reap(pid, status);
+        if (state != reap_e::running) {
           break;
         }
         if (stop.stop_requested() || std::chrono::steady_clock::now() >= deadline) {
-          terminate_and_reap(pid, status);
+          state = terminate_and_reap(pid, status);
           killed = true;
           break;
         }
       }
-      if (read_end.fd >= 0) {
-        drain(read_end.fd, stderr_text);
+      for (auto *fd : {&out_read, &err_read}) {
+        if (fd->fd >= 0) {
+          drain(fd->fd, fd == &out_read ? stdout_text : stderr_text);
+        }
       }
 
       if (killed) {
-        return {-1, true, std::move(stderr_text)};
+        return {-1, true, std::move(stderr_text), std::move(stdout_text)};
       }
-      int exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+      int exit_code = state == reap_e::exited && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
       // osascript reports a dismissed authorization prompt as AppleScript error -128 and exits 1.
       if (stderr_text.find("(-128)") != std::string::npos) {
         exit_code = kUserCancelled;
       }
-      return {exit_code, false, std::move(stderr_text)};
+      return {exit_code, false, std::move(stderr_text), std::move(stdout_text)};
+    }
+
+    /**
+     * @brief The command ran to completion only if it printed the marker; the exit code may be unknown or stolen.
+     */
+    bool succeeded(const privileged_result &result) {
+      return result.stdout_text.find(success_marker) != std::string::npos;
     }
 
     std::filesystem::path bundled_plugin_path() {
@@ -254,7 +320,14 @@ namespace platf::vmic {
     return out;
   }
 
-  std::string install_command(const std::filesystem::path &source, const std::filesystem::path &dest) {
+  bool is_expected_install_path(const std::filesystem::path &dest) {
+    return dest.filename() == SUNSHINE_VMIC_BUNDLE_NAME && dest.parent_path() == SUNSHINE_VMIC_INSTALL_DIR;
+  }
+
+  std::optional<std::string> install_command(const std::filesystem::path &source, const std::filesystem::path &dest) {
+    if (!is_expected_install_path(dest)) {
+      return std::nullopt;
+    }
     const auto src = shell_quote(source.string());
     const auto dir = shell_quote(dest.parent_path().string());
     const auto dst = shell_quote(dest.string());
@@ -274,15 +347,18 @@ namespace platf::vmic {
     cmd += "if [ -e " + dst + " ]; then /bin/mv " + dst + " " + old + " || { " + cleanup + "; exit 1; }; fi; ";
     cmd += "/bin/mv " + tmp + " " + dst + " || { if [ -e " + old + " ]; then /bin/mv " + old + " " + dst + "; fi; " + cleanup + "; exit 1; }; ";
     cmd += "/bin/rm -rf " + old + "; ";
-    cmd += "/usr/bin/killall coreaudiod; exit 0";
+    cmd += "/usr/bin/killall coreaudiod; /bin/echo "s + std::string {success_marker};
     return cmd;
   }
 
-  std::string uninstall_command(const std::filesystem::path &dest) {
+  std::optional<std::string> uninstall_command(const std::filesystem::path &dest) {
+    if (!is_expected_install_path(dest)) {
+      return std::nullopt;
+    }
     const auto dst = shell_quote(dest.string());
     const auto tmp = shell_quote(dest.string() + ".tmp");
     const auto old = shell_quote(dest.string() + ".old");
-    return "/bin/rm -rf " + dst + " " + tmp + " " + old + " || exit 1; /usr/bin/killall coreaudiod; exit 0";
+    return "/bin/rm -rf " + dst + " " + tmp + " " + old + " || exit 1; /usr/bin/killall coreaudiod; /bin/echo "s + std::string {success_marker};
   }
 
   std::string privileged_applescript(const std::string &shell_cmd) {
@@ -398,8 +474,14 @@ namespace platf::vmic {
       return;
     }
 
+    const auto cmd = install_command(bundled_plugin_, installed_plugin_path());
+    if (!cmd) {
+      BOOST_LOG(error) << "Refusing to install virtual microphone to unexpected path "sv << installed_plugin_path().string();
+      finish("Installation failed: unexpected install location.");
+      return;
+    }
     BOOST_LOG(info) << "Installing virtual microphone plugin to "sv << installed_plugin_path().string();
-    const auto result = runner_(install_command(bundled_plugin_, installed_plugin_path()), privileged_timeout_, stop);
+    const auto result = runner_(*cmd, privileged_timeout_, stop);
     if (stop.stop_requested()) {
       finish("Sunshine stopped before the installation finished.");
       return;
@@ -414,7 +496,7 @@ namespace platf::vmic {
       finish("Installation was cancelled on the host.");
       return;
     }
-    if (result.exit_code != 0) {
+    if (!succeeded(result)) {
       BOOST_LOG(error) << "Virtual microphone install failed ("sv << result.exit_code << "): "sv << result.stderr_text;
       const auto detail = trimmed(result.stderr_text);
       finish(detail.empty() ? "Installation failed."s : "Installation failed: "s + detail);
@@ -442,8 +524,14 @@ namespace platf::vmic {
   }
 
   void installer_t::run_uninstall(std::stop_token stop) {
+    const auto cmd = uninstall_command(installed_plugin_path());
+    if (!cmd) {
+      BOOST_LOG(error) << "Refusing to remove virtual microphone from unexpected path "sv << installed_plugin_path().string();
+      finish("Uninstall failed: unexpected install location.");
+      return;
+    }
     BOOST_LOG(info) << "Removing virtual microphone plugin from "sv << installed_plugin_path().string();
-    const auto result = runner_(uninstall_command(installed_plugin_path()), privileged_timeout_, stop);
+    const auto result = runner_(*cmd, privileged_timeout_, stop);
     if (stop.stop_requested()) {
       finish("Sunshine stopped before the uninstall finished.");
       return;
@@ -457,7 +545,7 @@ namespace platf::vmic {
       finish("Uninstall was cancelled on the host.");
       return;
     }
-    if (result.exit_code != 0) {
+    if (!succeeded(result)) {
       BOOST_LOG(error) << "Virtual microphone uninstall failed ("sv << result.exit_code << "): "sv << result.stderr_text;
       const auto detail = trimmed(result.stderr_text);
       finish(detail.empty() ? "Uninstall failed."s : "Uninstall failed: "s + detail);

@@ -32,10 +32,19 @@ namespace platf::vmic {
    * @brief Outcome of a shell command run with administrator privileges.
    */
   struct privileged_result {
-    int exit_code;  ///< Exit code, or -128 when the user cancelled the administrator prompt.
+    int exit_code;  ///< Exit code, -128 when the user cancelled the administrator prompt, or -1 when unknown.
     bool timed_out;  ///< True when the command was killed after the timeout or a stop request.
     std::string stderr_text;  ///< Diagnostic output.
+    std::string stdout_text {};  ///< Command output. Success is judged only by success_marker appearing here.
   };
+
+  /**
+   * @brief Printed by the privileged command as its final action.
+   *
+   * The exit status cannot be trusted: Sunshine reaps all children with waitpid(-1) elsewhere, which can
+   * steal osascript's status. Output read from our own pipe cannot be stolen.
+   */
+  inline constexpr std::string_view success_marker = "SUNSHINE_VMIC_COMMAND_SUCCEEDED";
 
   /**
    * @brief Runs a fixed shell command as root.
@@ -141,14 +150,21 @@ namespace platf::vmic {
   std::string applescript_quote(std::string_view text);
 
   /**
-   * @brief Build the root shell command that installs the plugin atomically and restarts coreaudiod.
+   * @return True only for SUNSHINE_VMIC_INSTALL_DIR/SUNSHINE_VMIC_BUNDLE_NAME, the one path root commands may touch.
    */
-  std::string install_command(const std::filesystem::path &source, const std::filesystem::path &dest);
+  bool is_expected_install_path(const std::filesystem::path &dest);
+
+  /**
+   * @brief Build the root shell command that installs the plugin atomically and restarts coreaudiod.
+   * @return The command, or nullopt if dest is not the expected install path.
+   */
+  std::optional<std::string> install_command(const std::filesystem::path &source, const std::filesystem::path &dest);
 
   /**
    * @brief Build the root shell command that removes the plugin and restarts coreaudiod.
+   * @return The command, or nullopt if dest is not the expected install path.
    */
-  std::string uninstall_command(const std::filesystem::path &dest);
+  std::optional<std::string> uninstall_command(const std::filesystem::path &dest);
 
   /**
    * @brief Build the AppleScript that runs a shell command with administrator privileges.
