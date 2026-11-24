@@ -1877,6 +1877,14 @@ namespace platf {
     return std::make_unique<win32_high_precision_timer>();
   }
 
+  virtual_mic_status_e virtual_mic_status() {
+    return virtual_mic_status_e::unsupported;
+  }
+
+  std::unique_ptr<virtual_mic_t> virtual_mic() {
+    return nullptr;
+  }
+
   bool getFileVersionInfo(const std::filesystem::path &file_path, std::string &version_str) {
     DWORD handle = 0;
     DWORD size = GetFileVersionInfoSizeW(file_path.wstring().c_str(), &handle);

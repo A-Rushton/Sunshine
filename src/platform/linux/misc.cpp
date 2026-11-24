@@ -1566,6 +1566,14 @@ namespace platf {
     return std::make_unique<linux_high_precision_timer>();
   }
 
+  virtual_mic_status_e virtual_mic_status() {
+    return virtual_mic_status_e::unsupported;
+  }
+
+  std::unique_ptr<virtual_mic_t> virtual_mic() {
+    return nullptr;
+  }
+
   /**
    * @brief Find the DRM render node associated with the active display.
    *

@@ -8,8 +8,10 @@
 #include <bitset>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 
 // lib includes
@@ -978,6 +980,50 @@ namespace platf {
    * @return Platform audio controller, or nullptr when audio control is unavailable.
    */
   std::unique_ptr<audio_control_t> audio_control();
+
+  /**
+   * @brief Availability of the host virtual microphone that plays client microphone audio.
+   */
+  enum class virtual_mic_status_e {
+    unsupported,  ///< The platform has no virtual microphone.
+    not_installed,  ///< The virtual microphone driver is not installed.
+    installed_not_loaded,  ///< The driver is installed but the audio system has not loaded it.
+    ready,  ///< The virtual microphone can be used.
+  };
+
+  /**
+   * @brief Report whether the host virtual microphone can be used.
+   *
+   * @return Virtual microphone availability.
+   */
+  virtual_mic_status_e virtual_mic_status();
+
+  /**
+   * @brief Host virtual microphone fed with client microphone audio.
+   */
+  class virtual_mic_t {
+  public:
+    virtual ~virtual_mic_t() = default;
+
+    /**
+     * @brief Queue audio for the virtual microphone. Callable from any non-real-time thread.
+     *
+     * @param pcm_48k_mono Mono 48 kHz samples.
+     */
+    virtual void submit(std::span<const float> pcm_48k_mono) = 0;
+
+    /**
+     * @brief Discard queued audio, for example at session start and end. Callable from any non-real-time thread.
+     */
+    virtual void reset() = 0;
+  };
+
+  /**
+   * @brief Open the host virtual microphone.
+   *
+   * @return Virtual microphone, or nullptr unless virtual_mic_status() is ready.
+   */
+  std::unique_ptr<virtual_mic_t> virtual_mic();
 
   /**
    * @brief Get the display_t instance for the given hwdevice_type.
