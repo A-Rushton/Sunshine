@@ -10,6 +10,7 @@
   #include <algorithm>
   #include <atomic>
   #include <chrono>
+  #include <climits>
   #include <cmath>
   #include <cstdint>
   #include <filesystem>
@@ -33,6 +34,11 @@ namespace {
   constexpr auto kRunDuration = std::chrono::seconds(1);
   constexpr std::size_t kAnalysisFrames = SUNSHINE_VMIC_SAMPLE_RATE / 2;
   constexpr std::int64_t kMaxLoopbackLatencyNs = 20'000'000;
+  constexpr std::int64_t kMaxLoopbackLatencyFrames = SUNSHINE_VMIC_SAMPLE_RATE / 50;
+  constexpr float kSampleTolerance = 1e-4f;
+  constexpr float kNearZero = 1e-3f;
+  constexpr std::size_t kMaxNearZeroRun = 2;
+  constexpr std::int64_t kNoSampleTime = INT64_MIN;
 
   bool driver_installed() {
     return std::filesystem::exists(std::filesystem::path(SUNSHINE_VMIC_INSTALL_DIR) / SUNSHINE_VMIC_BUNDLE_NAME);
@@ -97,16 +103,32 @@ namespace {
   }
 
   /**
+   * @brief Tone sample for a frame index counted from the start of the tone.
+   */
+  float tone_sample(std::int64_t tone_frame) {
+    const double phase = 2.0 * std::numbers::pi * kToneHz * static_cast<double>(tone_frame) / SUNSHINE_VMIC_SAMPLE_RATE;
+    return kToneAmplitude * static_cast<float>(std::sin(phase));
+  }
+
+  /**
    * @brief State shared between the feed and microphone IOProcs.
+   *
+   * The tone is a pure function of device sample time, so every captured frame has exactly one expected value.
    */
   struct loopback_state_t {
     double ticks_per_frame = host_ticks_per_frame();
-    std::uint64_t tone_frame = 0;  ///< Next tone frame index; only touched by the feed IOProc.
+    std::atomic<std::int64_t> tone_start_sample {kNoSampleTime};  ///< Sample time of tone frame 0.
+    std::atomic<std::int64_t> tone_end_sample {kNoSampleTime};  ///< Sample time just past the last tone frame written.
     std::atomic<std::uint64_t> first_tone_host_time {0};
     std::vector<float> captured;
+    std::vector<std::int64_t> captured_sample_times;
     std::atomic<std::size_t> captured_frames {0};
     std::atomic<std::uint64_t> first_onset_host_time {0};
   };
+
+  bool sample_time_valid(const AudioTimeStamp *time) {
+    return time != nullptr && (time->mFlags & kAudioTimeStampSampleTimeValid) != 0;
+  }
 
   std::uint64_t frame_host_time(const AudioTimeStamp *time, UInt32 frame, double ticks_per_frame) {
     if (time == nullptr || (time->mFlags & kAudioTimeStampHostTimeValid) == 0) {
@@ -128,14 +150,24 @@ namespace {
     const UInt32 channels = std::max<UInt32>(buffer.mNumberChannels, 1);
     const UInt32 frames = buffer.mDataByteSize / (sizeof(float) * channels);
     auto *samples = static_cast<float *>(buffer.mData);
+    if (!sample_time_valid(output_time)) {
+      std::fill_n(samples, frames * channels, 0.0f);
+      return noErr;
+    }
+    const auto first_sample = static_cast<std::int64_t>(output_time->mSampleTime);
+    std::int64_t tone_start = state->tone_start_sample.load(std::memory_order_relaxed);
+    if (tone_start == kNoSampleTime) {
+      tone_start = first_sample;
+      state->tone_start_sample.store(tone_start, std::memory_order_relaxed);
+    }
     for (UInt32 frame = 0; frame < frames; ++frame) {
-      const double phase = 2.0 * std::numbers::pi * kToneHz * static_cast<double>(state->tone_frame++) / SUNSHINE_VMIC_SAMPLE_RATE;
-      const float sample = kToneAmplitude * static_cast<float>(std::sin(phase));
+      const float sample = tone_sample(first_sample + frame - tone_start);
       std::fill_n(samples + frame * channels, channels, sample);
       if (sample != 0.0f && state->first_tone_host_time.load(std::memory_order_relaxed) == 0) {
         state->first_tone_host_time.store(frame_host_time(output_time, frame, state->ticks_per_frame), std::memory_order_relaxed);
       }
     }
+    state->tone_end_sample.store(first_sample + frames, std::memory_order_release);
     return noErr;
   }
 
@@ -149,9 +181,14 @@ namespace {
     const UInt32 channels = std::max<UInt32>(buffer.mNumberChannels, 1);
     const UInt32 frames = buffer.mDataByteSize / (sizeof(float) * channels);
     const auto *samples = static_cast<const float *>(buffer.mData);
+    if (!sample_time_valid(input_time)) {
+      return noErr;
+    }
+    const auto first_sample = static_cast<std::int64_t>(input_time->mSampleTime);
     std::size_t count = state->captured_frames.load(std::memory_order_relaxed);
     for (UInt32 frame = 0; frame < frames && count < state->captured.size(); ++frame) {
       const float sample = samples[frame * channels];
+      state->captured_sample_times[count] = first_sample + frame;
       state->captured[count++] = sample;
       if (std::fabs(sample) > kOnsetThreshold && state->first_onset_host_time.load(std::memory_order_relaxed) == 0) {
         state->first_onset_host_time.store(frame_host_time(input_time, frame, state->ticks_per_frame), std::memory_order_relaxed);
@@ -206,6 +243,7 @@ TEST(VirtualMicDriver, ToneWrittenToFeedArrivesOnMic) {
 
   loopback_state_t state;
   state.captured.resize(SUNSHINE_VMIC_SAMPLE_RATE * 2);
+  state.captured_sample_times.resize(state.captured.size());
 
   AudioDeviceIOProcID mic_proc = nullptr;
   AudioDeviceIOProcID feed_proc = nullptr;
@@ -234,11 +272,56 @@ TEST(VirtualMicDriver, ToneWrittenToFeedArrivesOnMic) {
   const double reference_power = goertzel_power(window, kAnalysisFrames, kReferenceHz);
   EXPECT_GT(tone_power, 100.0 * reference_power);
 
-  const std::uint64_t tone_start = state.first_tone_host_time.load();
-  const std::uint64_t onset = state.first_onset_host_time.load();
-  ASSERT_NE(tone_start, 0U);
-  ASSERT_NE(onset, 0U);
-  const std::int64_t latency_ns = host_ticks_to_ns(static_cast<std::int64_t>(onset) - static_cast<std::int64_t>(tone_start));
+  const std::uint64_t tone_start_host = state.first_tone_host_time.load();
+  const std::uint64_t onset_host = state.first_onset_host_time.load();
+  ASSERT_NE(tone_start_host, 0U);
+  ASSERT_NE(onset_host, 0U);
+  const std::int64_t latency_ns = host_ticks_to_ns(static_cast<std::int64_t>(onset_host) - static_cast<std::int64_t>(tone_start_host));
+  EXPECT_GE(latency_ns, 0);
   EXPECT_LE(latency_ns, kMaxLoopbackLatencyNs);
+
+  // Locate the delay by sample time: the first captured frame above the onset threshold must be the first tone frame
+  // above it, so the difference in their sample times is the loopback delay.
+  const std::int64_t tone_start = state.tone_start_sample.load();
+  const std::int64_t tone_end = state.tone_end_sample.load(std::memory_order_acquire);
+  ASSERT_NE(tone_start, kNoSampleTime);
+  std::int64_t tone_onset_frame = 0;
+  while (std::fabs(tone_sample(tone_onset_frame)) <= kOnsetThreshold) {
+    ++tone_onset_frame;
+  }
+  const auto onset = std::ranges::find_if(state.captured.begin(), state.captured.begin() + captured, [](float sample) {
+    return std::fabs(sample) > kOnsetThreshold;
+  });
+  ASSERT_NE(onset, state.captured.begin() + captured);
+  const auto onset_index = static_cast<std::size_t>(onset - state.captured.begin());
+  const std::int64_t delay = state.captured_sample_times[onset_index] - tone_start - tone_onset_frame;
+  EXPECT_GE(delay, 0);
+  EXPECT_LE(delay, kMaxLoopbackLatencyFrames);
+
+  // Every frame from onset until the feed stopped must carry the tone at that same delay: no dropped, repeated or
+  // zero-filled frames and no drift in the delay.
+  std::size_t checked = 0;
+  std::size_t mismatched = 0;
+  std::size_t near_zero_run = 0;
+  std::size_t longest_near_zero_run = 0;
+  std::int64_t first_mismatch = kNoSampleTime;
+  for (std::size_t i = onset_index; i < captured; ++i) {
+    const std::int64_t tone_frame = state.captured_sample_times[i] - delay - tone_start;
+    if (tone_frame + tone_start >= tone_end) {
+      break;
+    }
+    ++checked;
+    const float sample = state.captured[i];
+    if (std::fabs(sample - tone_sample(tone_frame)) > kSampleTolerance) {
+      if (mismatched++ == 0) {
+        first_mismatch = state.captured_sample_times[i];
+      }
+    }
+    near_zero_run = std::fabs(sample) < kNearZero ? near_zero_run + 1 : 0;
+    longest_near_zero_run = std::max(longest_near_zero_run, near_zero_run);
+  }
+  EXPECT_GE(checked, kAnalysisFrames);
+  EXPECT_EQ(mismatched, 0U) << "first mismatch at sample time " << first_mismatch << ", delay " << delay << " frames";
+  EXPECT_LE(longest_near_zero_run, kMaxNearZeroRun);
 }
 #endif

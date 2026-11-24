@@ -12,10 +12,10 @@
 #include <stdbool.h>
 #include <string.h>
 
+#include "loopback_ring.h"
 #include "src/platform/macos/virtual_mic_ids.h"
 
 #define VMIC_ZERO_TIMESTAMP_PERIOD 512
-#define VMIC_RING_FRAMES 9600
 #define VMIC_CLOCK_DOMAIN 0x53554E53  // 'SUNS'
 
 enum {
@@ -43,8 +43,6 @@ static const vmic_device_t g_devices[] = {
 
 #define VMIC_DEVICE_COUNT (sizeof(g_devices) / sizeof(g_devices[0]))
 
-static const vmic_device_t *const g_mic = &g_devices[0];
-
 static CFStringRef const g_manufacturer = CFSTR("LizardByte");
 static CFStringRef const g_model_uid = CFSTR(SUNSHINE_VMIC_BUNDLE_ID ".Model");
 
@@ -66,47 +64,30 @@ static UInt32 g_io_running[VMIC_DEVICE_COUNT];
 static _Atomic UInt64 g_clock_anchor = 0;
 static Float64 g_host_ticks_per_period = 0;
 
-// Single producer (feed WriteMix) and single consumer (mic ReadInput); indices increase monotonically.
-static Float32 g_ring[VMIC_RING_FRAMES];
-static _Atomic UInt64 g_ring_write = 0;
-static _Atomic UInt64 g_ring_read = 0;
+// Written only by feed WriteMix and read only by mic ReadInput, both indexed by the shared device timeline.
+static vmic_ring g_ring;
 
-static void ring_copy_in(UInt64 position, const Float32 *source, UInt32 frames) {
-  const UInt32 offset = (UInt32) (position % VMIC_RING_FRAMES);
-  const UInt32 first = frames < VMIC_RING_FRAMES - offset ? frames : VMIC_RING_FRAMES - offset;
-  memcpy(g_ring + offset, source, first * sizeof(Float32));
-  memcpy(g_ring, source + first, (frames - first) * sizeof(Float32));
+// Counts the leading frames that fall before the timeline began; they carry no loopback audio.
+static UInt32 frames_before_timeline(SInt64 sample_time, UInt32 frames) {
+  if (sample_time >= 0) {
+    return 0;
+  }
+  return (UInt64) -sample_time < frames ? (UInt32) -sample_time : frames;
 }
 
-static void ring_copy_out(UInt64 position, Float32 *destination, UInt32 frames) {
-  const UInt32 offset = (UInt32) (position % VMIC_RING_FRAMES);
-  const UInt32 first = frames < VMIC_RING_FRAMES - offset ? frames : VMIC_RING_FRAMES - offset;
-  memcpy(destination, g_ring + offset, first * sizeof(Float32));
-  memcpy(destination + first, g_ring, (frames - first) * sizeof(Float32));
+static void loopback_write(const Float32 *source, UInt32 frames, Float64 output_sample_time) {
+  const SInt64 start = (SInt64) output_sample_time;
+  const UInt32 skipped = frames_before_timeline(start, frames);
+  vmic_ring_write(&g_ring, source + skipped, frames - skipped, (uint64_t) (start + skipped));
 }
 
-static void ring_write(const Float32 *source, UInt32 frames) {
-  const UInt64 write = atomic_load_explicit(&g_ring_write, memory_order_relaxed);
-  const UInt64 read = atomic_load_explicit(&g_ring_read, memory_order_acquire);
-  const UInt64 space = VMIC_RING_FRAMES - (write - read);
-  const UInt32 count = frames < space ? frames : (UInt32) space;
-  ring_copy_in(write, source, count);
-  atomic_store_explicit(&g_ring_write, write + count, memory_order_release);
-}
-
-static void ring_read(Float32 *destination, UInt32 frames) {
-  const UInt64 read = atomic_load_explicit(&g_ring_read, memory_order_relaxed);
-  const UInt64 write = atomic_load_explicit(&g_ring_write, memory_order_acquire);
-  const UInt64 available = write - read;
-  const UInt32 count = frames < available ? frames : (UInt32) available;
-  ring_copy_out(read, destination, count);
-  memset(destination + count, 0, (frames - count) * sizeof(Float32));
-  atomic_store_explicit(&g_ring_read, read + count, memory_order_release);
-}
-
-// Consumer-side operation: called only while the mic has no running IO.
-static void ring_discard_pending(void) {
-  atomic_store_explicit(&g_ring_read, atomic_load_explicit(&g_ring_write, memory_order_acquire), memory_order_release);
+// Lagging the read by a fixed offset means the mic only consumes frames the feed wrote in earlier IO cycles,
+// whichever of the two IO threads runs first at a period boundary.
+static void loopback_read(Float32 *destination, UInt32 frames, Float64 input_sample_time) {
+  const SInt64 start = (SInt64) input_sample_time - VMIC_LOOPBACK_OFFSET_FRAMES;
+  const UInt32 skipped = frames_before_timeline(start, frames);
+  memset(destination, 0, skipped * sizeof(Float32));
+  vmic_ring_read(&g_ring, destination + skipped, frames - skipped, (uint64_t) (start + skipped));
 }
 
 static const vmic_device_t *device_for_object(AudioObjectID object) {
@@ -564,9 +545,6 @@ static OSStatus vmic_start_io(AudioServerPlugInDriverRef driver, AudioObjectID d
   if (total_running == 0) {
     atomic_store_explicit(&g_clock_anchor, mach_absolute_time(), memory_order_release);
   }
-  if (device == g_mic && g_io_running[device_index(device)] == 0) {
-    ring_discard_pending();
-  }
   ++g_io_running[device_index(device)];
   pthread_mutex_unlock(&g_state_mutex);
   return kAudioHardwareNoError;
@@ -584,8 +562,9 @@ static OSStatus vmic_stop_io(AudioServerPlugInDriverRef driver, AudioObjectID de
   OSStatus result = kAudioHardwareNoError;
   if (g_io_running[device_index(device)] == 0) {
     result = kAudioHardwareIllegalOperationError;
-  } else {
-    --g_io_running[device_index(device)];
+  } else if (--g_io_running[device_index(device)] == 0) {
+    // Once both devices have stopped the ring is empty, so a re-anchored timeline never matches stale stamps.
+    vmic_ring_clear(&g_ring);
   }
   pthread_mutex_unlock(&g_state_mutex);
   return result;
@@ -635,7 +614,6 @@ static OSStatus vmic_begin_io_operation(AudioServerPlugInDriverRef driver, Audio
 
 static OSStatus vmic_do_io_operation(AudioServerPlugInDriverRef driver, AudioObjectID device_id, AudioObjectID stream, UInt32 client_id, UInt32 operation, UInt32 frames, const AudioServerPlugInIOCycleInfo *cycle, void *main_buffer, void *secondary_buffer) {
   (void) client_id;
-  (void) cycle;
   (void) secondary_buffer;
   const OSStatus status = validate_device(driver, device_id);
   if (status != kAudioHardwareNoError) {
@@ -645,13 +623,13 @@ static OSStatus vmic_do_io_operation(AudioServerPlugInDriverRef driver, AudioObj
   if (stream != device->stream) {
     return kAudioHardwareBadStreamError;
   }
-  if (main_buffer == NULL || !device_performs(device, operation)) {
+  if (main_buffer == NULL || cycle == NULL || !device_performs(device, operation)) {
     return kAudioHardwareNoError;
   }
   if (device->is_input) {
-    ring_read((Float32 *) main_buffer, frames);
+    loopback_read((Float32 *) main_buffer, frames, cycle->mInputTime.mSampleTime);
   } else {
-    ring_write((const Float32 *) main_buffer, frames);
+    loopback_write((const Float32 *) main_buffer, frames, cycle->mOutputTime.mSampleTime);
   }
   return kAudioHardwareNoError;
 }

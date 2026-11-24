@@ -170,7 +170,8 @@ endif()
 if (APPLE)
     file(GLOB_RECURSE MACOS_TEST_SOURCES CONFIGURE_DEPENDS
             ${CMAKE_SOURCE_DIR}/tests/*.mm)
-    list(APPEND TEST_SOURCES ${MACOS_TEST_SOURCES})
+    list(APPEND TEST_SOURCES ${MACOS_TEST_SOURCES}
+            ${CMAKE_SOURCE_DIR}/src/platform/macos/virtual_mic_driver/loopback_ring.c)
 endif ()
 
 set(SUNSHINE_SOURCES

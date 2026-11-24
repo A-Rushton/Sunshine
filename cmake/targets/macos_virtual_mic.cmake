@@ -22,7 +22,8 @@ set(_vmic_plist "${CMAKE_CURRENT_BINARY_DIR}/virtual_mic/Info.plist")
 configure_file("${CMAKE_SOURCE_DIR}/src/platform/macos/virtual_mic_driver/Info.plist.in" "${_vmic_plist}" @ONLY)
 
 add_library(sunshine_virtual_mic MODULE
-        "${CMAKE_SOURCE_DIR}/src/platform/macos/virtual_mic_driver/driver.c")
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/virtual_mic_driver/driver.c"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/virtual_mic_driver/loopback_ring.c")
 set_target_properties(sunshine_virtual_mic PROPERTIES
         BUNDLE TRUE
         BUNDLE_EXTENSION driver
