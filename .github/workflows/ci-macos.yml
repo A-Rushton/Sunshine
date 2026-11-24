@@ -119,7 +119,7 @@ jobs:
 
       - name: Configure
         env:
-          APPLE_CODESIGN_IDENTITY: ${{ secrets.APPLE_CODESIGN_IDENTITY }}
+          APPLE_CODESIGN_IDENTITY: ${{ inputs.publish_release == 'true' && secrets.APPLE_CODESIGN_IDENTITY || '' }}
         run: |
           icu4c_root="$(brew --prefix icu4c@78 2>/dev/null)"
           export CPPFLAGS="${CPPFLAGS:+${CPPFLAGS} }-I${icu4c_root}/include"
