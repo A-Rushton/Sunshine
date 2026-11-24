@@ -23,6 +23,8 @@ else()
                     "${PROJECT_SOURCE_DIR}/src_assets/macos/build/sunshine.icns"
                     "${_bundle_resources_dir}/sunshine.icns"
             VERBATIM)
+
+    include(${CMAKE_MODULE_PATH}/targets/macos_virtual_mic.cmake)
 endif()
 
 # Tell linker to dynamically load these symbols at runtime, in case they're unavailable:
