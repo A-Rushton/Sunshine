@@ -313,8 +313,11 @@ namespace platf::vmic {
       void reconcile() {
         std::lock_guard lock {device_mutex_};
         const auto feed = ops_->resolve_feed();
+        // An unchanged ID does not prove the running IOProc is alive: after a coreaudiod restart the feed can return
+        // under the same ID with our proc registered on the dead server, and the notifications may never show it
+        // missing. The ops cannot report liveness, so any device-list change restarts the feed.
         if (feed && feed == running_device_) {
-          return;
+          BOOST_LOG(info) << "Virtual microphone: device list changed, restarting feed device"sv;
         }
 
         const bool was_running = running_device_.has_value();

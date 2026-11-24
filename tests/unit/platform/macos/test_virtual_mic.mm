@@ -13,12 +13,15 @@
   #include <chrono>
   #include <cmath>
   #include <cstdint>
+  #include <cstdlib>
   #include <functional>
+  #include <iostream>
   #include <memory>
   #include <mutex>
   #include <numbers>
   #include <optional>
   #include <span>
+  #include <string_view>
   #include <thread>
   #include <vector>
 
@@ -241,11 +244,27 @@ TEST_F(VirtualMic, DeviceIdChangeRestartsOnNewDevice) {
   EXPECT_EQ(state->starts, 2);
   EXPECT_EQ(state->started_device, kOtherFakeDevice);
 
+  expect_audio_renders(0.0f);
+}
+
+TEST_F(VirtualMic, SameDeviceIdAfterServerRestartRestarts) {
+  mic->submit(ramp(kTarget));
+
+  // The audio server restarted and re-published the feed under the same ID; the old IOProc is never called again.
+  {
+    std::lock_guard lock {state->mutex};
+    state->render = nullptr;
+  }
+  EXPECT_TRUE(all_silent(state->render_frames(kTarget)));
+
   state->fire_devices_changed();
   EXPECT_EQ(state->stops, 1);
   EXPECT_EQ(state->starts, 2);
+  EXPECT_EQ(state->started_device, kFakeDevice);
+  ASSERT_TRUE(state->running());
 
-  expect_audio_renders(0.0f);
+  EXPECT_TRUE(all_silent(state->render_frames(kTarget)));
+  expect_audio_renders(0.5f);
 }
 
 TEST_F(VirtualMic, FailedStartRetriesOnNextDeviceChange) {
@@ -542,5 +561,195 @@ TEST_F(VirtualMic, EndToEndToneThroughPlatformApi) {
   RecordProperty("first_audio_latency_us", static_cast<int>(latency_ns / 1000));
   EXPECT_GE(latency_ns, 0);
   EXPECT_LE(latency_ns, kMaxFirstAudioLatencyNs);
+}
+namespace {
+  constexpr auto kManualRunDuration = std::chrono::seconds(60);
+  constexpr auto kManualWindow = std::chrono::milliseconds(100);
+  constexpr auto kManualCaptureStall = std::chrono::milliseconds(300);
+  constexpr auto kManualMaxRecovery = std::chrono::seconds(5);
+  constexpr std::size_t kManualWindowFrames = SUNSHINE_VMIC_SAMPLE_RATE / 10;
+
+  /**
+   * @brief Captures "Sunshine Microphone" and reopens the capture when coreaudiod restarts under it.
+   */
+  class restarting_capture_t {
+  public:
+    restarting_capture_t():
+        samples_(SUNSHINE_VMIC_SAMPLE_RATE * (std::chrono::seconds(kManualRunDuration).count() + 30)) {
+    }
+
+    ~restarting_capture_t() {
+      close();
+    }
+
+    /**
+     * @brief Reopen the capture if it has not delivered audio recently.
+     */
+    void keep_alive(std::chrono::steady_clock::time_point now) {
+      const std::size_t count = frames_.load(std::memory_order_acquire);
+      if (count != last_count_) {
+        last_count_ = count;
+        last_progress_ = now;
+        return;
+      }
+      if (proc_ != nullptr ? now - last_progress_ < kManualCaptureStall : now - last_open_attempt_ < std::chrono::milliseconds(100)) {
+        return;
+      }
+      close();
+      last_open_attempt_ = now;
+      const AudioObjectID device = device_for_uid(SUNSHINE_VMIC_DEVICE_UID);
+      if (device == kAudioObjectUnknown) {
+        return;
+      }
+      if (AudioDeviceCreateIOProcID(device, io_proc, this, &proc_) != noErr) {
+        proc_ = nullptr;
+        return;
+      }
+      if (AudioDeviceStart(device, proc_) != noErr) {
+        AudioDeviceDestroyIOProcID(device, proc_);
+        proc_ = nullptr;
+        return;
+      }
+      device_ = device;
+      last_progress_ = now;
+      ++opens;
+    }
+
+    /**
+     * @brief Whether the newest complete window of captured audio carries the tone.
+     */
+    bool tone_present(std::size_t &analysed) {
+      const std::size_t count = frames_.load(std::memory_order_acquire);
+      if (count < analysed + kManualWindowFrames) {
+        return false;
+      }
+      const float *window = samples_.data() + count - kManualWindowFrames;
+      analysed = count;
+      double energy = 0.0;
+      for (std::size_t i = 0; i < kManualWindowFrames; ++i) {
+        energy += window[i] * window[i];
+      }
+      const double rms = std::sqrt(energy / kManualWindowFrames);
+      return rms > kToneAmplitude / 4 && goertzel_power(window, kManualWindowFrames, kToneHz) > 100.0 * goertzel_power(window, kManualWindowFrames, kReferenceHz);
+    }
+
+    void close() {
+      if (proc_ == nullptr) {
+        return;
+      }
+      AudioDeviceStop(device_, proc_);
+      AudioDeviceDestroyIOProcID(device_, proc_);
+      proc_ = nullptr;
+    }
+
+    int opens = 0;
+
+  private:
+    static OSStatus io_proc(AudioObjectID, const AudioTimeStamp *, const AudioBufferList *input, const AudioTimeStamp *, AudioBufferList *, const AudioTimeStamp *, void *user_data) {
+      auto *self = static_cast<restarting_capture_t *>(user_data);
+      if (input == nullptr || input->mNumberBuffers == 0) {
+        return noErr;
+      }
+      const AudioBuffer &buffer = input->mBuffers[0];
+      const UInt32 channels = std::max<UInt32>(buffer.mNumberChannels, 1);
+      const UInt32 frames = buffer.mDataByteSize / (sizeof(float) * channels);
+      const auto *samples = static_cast<const float *>(buffer.mData);
+      std::size_t count = self->frames_.load(std::memory_order_relaxed);
+      for (UInt32 frame = 0; frame < frames && count < self->samples_.size(); ++frame) {
+        self->samples_[count++] = samples[frame * channels];
+      }
+      self->frames_.store(count, std::memory_order_release);
+      return noErr;
+    }
+
+    std::vector<float> samples_;
+    std::atomic<std::size_t> frames_ {0};  ///< Written only by the single live IOProc.
+    AudioObjectID device_ = kAudioObjectUnknown;
+    AudioDeviceIOProcID proc_ = nullptr;
+    std::size_t last_count_ = 0;
+    std::chrono::steady_clock::time_point last_progress_ {};
+    std::chrono::steady_clock::time_point last_open_attempt_ {};
+  };
+}  // namespace
+
+/**
+ * Manual check: run with SUNSHINE_MANUAL_COREAUDIOD_TEST=1 and `sudo killall coreaudiod` during the 60 s run.
+ */
+TEST_F(VirtualMic, ManualCoreaudiodRestartRecovers) {
+  const char *enabled = std::getenv("SUNSHINE_MANUAL_COREAUDIOD_TEST");
+  if (enabled == nullptr || std::string_view(enabled) != "1") {
+    GTEST_SKIP() << "set SUNSHINE_MANUAL_COREAUDIOD_TEST=1 and restart coreaudiod during the run";
+  }
+  if (!driver_installed()) {
+    GTEST_SKIP() << SUNSHINE_VMIC_BUNDLE_NAME << " is not installed in " << SUNSHINE_VMIC_INSTALL_DIR;
+  }
+
+  auto mic = platf::virtual_mic();
+  ASSERT_NE(mic, nullptr);
+
+  std::atomic<bool> stop {false};
+  std::thread submitter([&] {
+    std::vector<float> block(kBlock);
+    std::int64_t tone_frame = 0;
+    auto next = std::chrono::steady_clock::now();
+    while (!stop.load()) {
+      for (auto &sample : block) {
+        const double phase = 2.0 * std::numbers::pi * kToneHz * static_cast<double>(tone_frame++) / SUNSHINE_VMIC_SAMPLE_RATE;
+        sample = kToneAmplitude * static_cast<float>(std::sin(phase));
+      }
+      mic->submit(block);
+      next += std::chrono::milliseconds(10);
+      std::this_thread::sleep_until(next);
+    }
+  });
+
+  restarting_capture_t capture;
+  const auto start = std::chrono::steady_clock::now();
+  const auto elapsed_ms = [&](std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(t - start).count();
+  };
+  std::size_t analysed = 0;
+  bool tone_seen = false;
+  bool in_gap = false;
+  std::chrono::steady_clock::time_point gap_start {};
+  int gaps = 0;
+  std::vector<std::int64_t> recoveries_ms;
+  std::vector<std::int64_t> unrecovered_gaps_ms;
+  bool present = false;
+  for (auto now = start; now - start < kManualRunDuration; now = std::chrono::steady_clock::now()) {
+    capture.keep_alive(now);
+    present = capture.tone_present(analysed);
+    if (present && !tone_seen) {
+      tone_seen = true;
+      std::cout << "[manual] t=" << elapsed_ms(now) << " ms: tone detected" << std::endl;
+    } else if (!present && tone_seen && !in_gap) {
+      in_gap = true;
+      gap_start = now;
+      ++gaps;
+      std::cout << "[manual] t=" << elapsed_ms(now) << " ms: tone lost" << std::endl;
+    } else if (present && in_gap) {
+      in_gap = false;
+      const auto recovery = std::chrono::duration_cast<std::chrono::milliseconds>(now - gap_start).count();
+      recoveries_ms.push_back(recovery);
+      std::cout << "[manual] t=" << elapsed_ms(now) << " ms: tone back after " << recovery << " ms (capture opens: " << capture.opens << ")" << std::endl;
+    }
+    if (in_gap && now - gap_start > kManualMaxRecovery && (unrecovered_gaps_ms.empty() || unrecovered_gaps_ms.back() != elapsed_ms(gap_start))) {
+      unrecovered_gaps_ms.push_back(elapsed_ms(gap_start));
+      std::cout << "[manual] t=" << elapsed_ms(now) << " ms: tone not back within 5 s of the gap at " << elapsed_ms(gap_start) << " ms" << std::endl;
+    }
+    std::this_thread::sleep_for(kManualWindow);
+  }
+  stop.store(true);
+  submitter.join();
+  capture.close();
+  mic.reset();
+
+  ASSERT_TRUE(tone_seen) << "tone never reached the microphone";
+  ASSERT_GT(gaps, 0) << "no gap observed; was coreaudiod restarted during the run?";
+  EXPECT_TRUE(unrecovered_gaps_ms.empty()) << unrecovered_gaps_ms.size() << " gap(s) did not recover within 5 s";
+  EXPECT_FALSE(in_gap) << "tone still missing at the end of the run";
+  for (const auto recovery : recoveries_ms) {
+    EXPECT_LE(recovery, std::chrono::duration_cast<std::chrono::milliseconds>(kManualMaxRecovery).count());
+  }
 }
 #endif
