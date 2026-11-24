@@ -45,6 +45,9 @@ if(APPLE)
             "Configure macOS Portfile. Recommended to use with SUNSHINE_CONFIGURE_ONLY" OFF)
     set(SUNSHINE_CODESIGN_IDENTITY "-" CACHE STRING
             "macOS code signing identity, e.g. 'Developer ID Application: Name (TEAMID)'. The default \"-\" signs ad-hoc.")
+    set(SUNSHINE_MACOS_APP_NAME "${CMAKE_PROJECT_NAME}" CACHE STRING "macOS app display name.")
+    set(SUNSHINE_MACOS_BUNDLE_ID "${PROJECT_FQDN}" CACHE STRING
+            "macOS bundle identifier. Use a distinct value to run a custom build alongside an official install.")
 elseif(UNIX)  # Linux
     option(SUNSHINE_BUILD_APPIMAGE
             "Enable an AppImage build." OFF)

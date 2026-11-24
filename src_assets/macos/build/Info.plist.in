@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key>
-  <string>@PROJECT_FQDN@</string>
+  <string>@SUNSHINE_MACOS_BUNDLE_ID@</string>
   <key>CFBundleName</key>
-  <string>@CMAKE_PROJECT_NAME@</string>
+  <string>@SUNSHINE_MACOS_APP_NAME@</string>
   <key>CFBundleDisplayName</key>
-  <string>@CMAKE_PROJECT_NAME@</string>
+  <string>@SUNSHINE_MACOS_APP_NAME@</string>
   <key>CFBundleExecutable</key>
   <string>@CMAKE_PROJECT_NAME@</string>
   <key>CFBundlePackageType</key>
@@ -23,13 +23,13 @@
   <key>LSUIElement</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
-  <string>@CMAKE_PROJECT_NAME@ requires access to your microphone to stream audio.</string>
+  <string>@SUNSHINE_MACOS_APP_NAME@ requires access to your microphone to stream audio.</string>
   <key>NSAudioCaptureUsageDescription</key>
-  <string>@CMAKE_PROJECT_NAME@ requires access to system audio to capture and stream audio output.</string>
+  <string>@SUNSHINE_MACOS_APP_NAME@ requires access to system audio to capture and stream audio output.</string>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>@CMAKE_PROJECT_NAME@ requires access to screen recording to capture and stream your screen content.</string>
+  <string>@SUNSHINE_MACOS_APP_NAME@ requires access to screen recording to capture and stream your screen content.</string>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>@CMAKE_PROJECT_NAME@ advertises itself on your local network via Bonjour so Moonlight clients can discover this host.</string>
+  <string>@SUNSHINE_MACOS_APP_NAME@ advertises itself on your local network via Bonjour so Moonlight clients can discover this host.</string>
   <key>NSBonjourServices</key>
 	<array>
 		<string>_nvstream._tcp</string>
