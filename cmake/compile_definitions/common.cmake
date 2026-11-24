@@ -178,6 +178,8 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/input.h"
         "${CMAKE_SOURCE_DIR}/src/audio.cpp"
         "${CMAKE_SOURCE_DIR}/src/audio.h"
+        "${CMAKE_SOURCE_DIR}/src/mic_jitter_buffer.cpp"
+        "${CMAKE_SOURCE_DIR}/src/mic_jitter_buffer.h"
         "${CMAKE_SOURCE_DIR}/src/platform/common.h"
         "${CMAKE_SOURCE_DIR}/src/platform/permissions.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/permissions.h"
