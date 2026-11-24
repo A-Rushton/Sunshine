@@ -36,6 +36,10 @@ namespace {
       return block;
     }
 
+    long last() const {
+      return value_;
+    }
+
   private:
     long value_ = 0;
   };
@@ -57,6 +61,17 @@ namespace {
   private:
     long index_ = 0;
   };
+
+  constexpr long kMaxAgeSamples = kRate * 40 / 1000;
+
+  // Fails if any played sample is older than 40 ms relative to the newest pushed sample.
+  void expect_fresh(const std::vector<float> &out, const ramp_source_t &source, int iteration) {
+    for (float s : out) {
+      if (s != 0.0f) {
+        ASSERT_LE(source.last() - static_cast<long>(s), kMaxAgeSamples) << "iteration " << iteration;
+      }
+    }
+  }
 
   bool all_zero(const std::vector<float> &v) {
     return std::ranges::all_of(v, [](float s) {
@@ -116,10 +131,29 @@ TEST(MicJitterBuffer, FastProducerStaysBounded) {
   for (int i = 0; i < 6000; ++i) {  // 60 s of consumer time
     buffer.push(source.next(kFrame + 1));
     peak = std::max(peak, buffer.queued());
+    if (i >= 1000) {
+      ASSERT_LE(buffer.queued(), 27ms) << "iteration " << i;  // held near the band edge
+    }
     buffer.pull(out);
   }
 
   EXPECT_LE(peak, 40ms);
+  EXPECT_EQ(buffer.overflows(), 0u);
+  EXPECT_EQ(buffer.underruns(), 0u);
+}
+
+TEST(MicJitterBuffer, DriftBeyondTenMsCapStaysBounded) {
+  audio::mic_jitter_buffer_t buffer;
+  ramp_source_t source;
+  std::vector<float> out(kFrame);
+
+  // +0.31% drift: more than one correction per 10 ms can absorb, within one per 5 ms.
+  for (int i = 0; i < 6000; ++i) {
+    buffer.push(source.next(kFrame + 1 + (i % 2)));
+    ASSERT_LE(buffer.queued(), 30ms) << "iteration " << i;
+    buffer.pull(out);
+  }
+
   EXPECT_EQ(buffer.overflows(), 0u);
   EXPECT_EQ(buffer.underruns(), 0u);
 }
@@ -131,6 +165,9 @@ TEST(MicJitterBuffer, SlowProducerStaysBounded) {
 
   for (int i = 0; i < 6000; ++i) {
     buffer.push(source.next(kFrame - 1));
+    if (i >= 1000) {
+      ASSERT_GE(buffer.queued(), 13ms) << "iteration " << i;  // held near the band edge
+    }
     buffer.pull(out);
     if (i >= 10) {
       ASSERT_GT(buffer.queued(), 0us) << "iteration " << i;
@@ -225,6 +262,61 @@ TEST(MicJitterBuffer, OverflowWithQueuedAudioDropsOldest) {
   const float last = static_cast<float>(kRate * 45 / 1000);
   EXPECT_EQ(out.back(), last);
   EXPECT_EQ(out.front(), last - static_cast<float>(out.size()) + 1.0f);
+}
+
+TEST(MicJitterBuffer, StalledConsumerNeverReplaysStaleAudio) {
+  audio::mic_jitter_buffer_t buffer;
+  ramp_source_t source;
+  std::vector<float> out(kFrame);
+
+  for (int i = 0; i < 100; ++i) {
+    buffer.push(source.next(kFrame));
+    buffer.pull(out);
+  }
+
+  // Consumer stalls for 2 s while the producer keeps delivering every 10 ms.
+  for (int i = 0; i < 200; ++i) {
+    buffer.push(source.next(kFrame));
+    ASSERT_LE(buffer.queued(), 40ms) << "stall push " << i;
+  }
+  EXPECT_EQ(buffer.overflows(), 1u);
+
+  bool played = false;
+  for (int i = 0; i < 200; ++i) {
+    buffer.push(source.next(kFrame));
+    buffer.pull(out);
+    expect_fresh(out, source, i);
+    played = played || !all_zero(out);
+  }
+
+  EXPECT_TRUE(played);
+  EXPECT_EQ(buffer.overflows(), 1u);
+}
+
+TEST(MicJitterBuffer, BurstWithinOnePullKeepsNewestAudio) {
+  audio::mic_jitter_buffer_t buffer;
+  ramp_source_t source;
+  std::vector<float> out(kFrame);
+
+  for (int burst = 1; burst <= 2; ++burst) {
+    for (int i = 0; i < 100; ++i) {
+      buffer.push(source.next(kFrame));
+      buffer.pull(out);
+      expect_fresh(out, source, i);
+    }
+
+    for (int f = 0; f < 15; ++f) {
+      buffer.push(source.next(kFrame));
+    }
+    EXPECT_LE(buffer.queued(), 40ms);
+    EXPECT_EQ(buffer.overflows(), static_cast<std::uint64_t>(burst));  // one per event, not per frame
+
+    buffer.pull(out);
+    ASSERT_FALSE(all_zero(out));
+    expect_fresh(out, source, -burst);
+  }
+
+  EXPECT_EQ(buffer.underruns(), 0u);
 }
 
 TEST(MicJitterBuffer, ResetDropsAudio) {

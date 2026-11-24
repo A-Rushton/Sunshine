@@ -37,7 +37,7 @@ namespace audio {
       capacity_ {std::bit_ceil(2 * (max_samples_ + target_samples_))},
       mask_ {capacity_ - 1},
       crossfade_samples_ {std::max<std::uint64_t>(8, static_cast<std::uint64_t>(sample_rate) / 1000)},
-      adjust_interval_ {std::max(crossfade_samples_ + 1, static_cast<std::uint64_t>(sample_rate) / 100)},
+      adjust_interval_ {std::max(crossfade_samples_ + 1, static_cast<std::uint64_t>(sample_rate) / 200)},
       high_watermark_ {static_cast<double>(target_samples_) + sample_rate * kWatermarkSeconds},
       low_watermark_ {static_cast<double>(target_samples_) - sample_rate * kWatermarkSeconds},
       smoothing_samples_ {sample_rate * kSmoothingSeconds},
@@ -67,15 +67,18 @@ namespace audio {
       return;
     }
 
-    const auto read = read_pos_.load(std::memory_order_acquire);
     const auto write = write_pos_.load(std::memory_order_relaxed);
     const auto skip = skip_to_.load(std::memory_order_relaxed);
-    const auto queued = write - std::max(read, skip);
+    // Pairs with pull(): either we see the pull in progress, or that pull sees our latest skip and
+    // never reads below it. Only an in-progress pull can still be reading skipped slots.
+    const bool pulling = pull_active_.load(std::memory_order_seq_cst);
+    const auto read_pos = read_pos_.load(std::memory_order_acquire);
+    const auto read = pulling ? read_pos : std::max(read_pos, skip);
+    const auto queued = write - std::max(read_pos, skip);
 
     std::uint64_t new_skip = 0;
-    const bool overflow = queued + samples.size() > max_samples_;
+    bool overflow = queued + samples.size() > max_samples_;
     if (overflow) {
-      overflows_.fetch_add(1, std::memory_order_relaxed);
       if (samples.size() >= target_samples_) {
         samples = samples.last(target_samples_);
         new_skip = write;
@@ -84,25 +87,33 @@ namespace audio {
       }
     }
 
-    // Slots in [read, write) may be in use by the consumer. Running out of room here means the
-    // consumer has stopped pulling, so the incoming audio is dropped.
+    // Slots in [read, write) may still be read by the consumer, so running out of room means a pull
+    // is in progress across a large burst. Discard everything queued and keep the newest audio that fits.
     if (write + samples.size() - read > capacity_) {
-      if (!overflow) {
+      overflow = true;
+      new_skip = write;
+      samples = samples.last(std::min<std::uint64_t>(samples.size(), capacity_ - (write - read)));
+    }
+
+    if (overflow) {
+      // Overflows before the consumer's next pull belong to the same event.
+      const auto pulls = pulls_.load(std::memory_order_relaxed);
+      if (pulls != overflow_pull_mark_) {
+        overflow_pull_mark_ = pulls;
         overflows_.fetch_add(1, std::memory_order_relaxed);
       }
-      return;
     }
 
     write_in(write, samples.data(), samples.size());
     // skip_to_ is published before write_pos_ so that a consumer seeing the new skip never sees it beyond the write position.
     if (overflow) {
-      skip_to_.store(new_skip, std::memory_order_release);
+      skip_to_.store(new_skip, std::memory_order_seq_cst);
     }
     write_pos_.store(write + samples.size(), std::memory_order_release);
   }
 
   void mic_jitter_buffer_t::reset() {
-    skip_to_.store(write_pos_.load(std::memory_order_relaxed), std::memory_order_release);
+    skip_to_.store(write_pos_.load(std::memory_order_relaxed), std::memory_order_seq_cst);
     reset_seq_.fetch_add(1, std::memory_order_release);
   }
 
@@ -111,6 +122,7 @@ namespace audio {
       return;
     }
 
+    pull_active_.store(true, std::memory_order_seq_cst);
     const auto reset_seq = reset_seq_.load(std::memory_order_acquire);
     if (reset_seq != reset_seen_) {
       reset_seen_ = reset_seq;
@@ -119,7 +131,7 @@ namespace audio {
     }
 
     bool reseed = false;
-    const auto skip = skip_to_.load(std::memory_order_acquire);
+    const auto skip = skip_to_.load(std::memory_order_seq_cst);
     if (skip > read_) {
       read_ = skip;
       crossfade_dir_ = 0;
@@ -131,6 +143,8 @@ namespace audio {
       if (write - read_ < target_samples_) {
         std::fill(out.begin(), out.end(), 0.0f);
         read_pos_.store(read_, std::memory_order_release);
+        pulls_.store(++pull_count_, std::memory_order_relaxed);
+        pull_active_.store(false, std::memory_order_release);
         return;
       }
       state_ = state_e::playing;
@@ -197,6 +211,8 @@ namespace audio {
     }
 
     read_pos_.store(read_, std::memory_order_release);
+    pulls_.store(++pull_count_, std::memory_order_relaxed);
+    pull_active_.store(false, std::memory_order_release);
   }
 
   std::chrono::microseconds mic_jitter_buffer_t::queued() const noexcept {

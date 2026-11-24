@@ -75,7 +75,7 @@ namespace audio {
     std::uint64_t underruns() const noexcept;
 
     /**
-     * @brief Number of times push() discarded audio because the buffer exceeded its maximum.
+     * @brief Number of events in which push() discarded audio; repeated discards before the next pull count once.
      *
      * @return Overflow count.
      */
@@ -111,9 +111,15 @@ namespace audio {
     std::atomic<std::uint64_t> reset_seq_ {0};
     std::atomic<std::uint64_t> underruns_ {0};
     std::atomic<std::uint64_t> overflows_ {0};
+    std::atomic<bool> pull_active_ {false};
+    std::atomic<std::uint64_t> pulls_ {0};  ///< Consumer pull count, used to group overflows into events.
+
+    // Producer-owned state.
+    alignas(64) std::uint64_t overflow_pull_mark_ = ~std::uint64_t {0};
 
     // Consumer-owned state.
     alignas(64) std::uint64_t read_ = 0;
+    std::uint64_t pull_count_ = 0;
     std::uint64_t reset_seen_ = 0;
     state_e state_ = state_e::idle;
     double smoothed_ = 0.0;
