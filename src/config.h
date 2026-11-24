@@ -244,6 +244,7 @@ namespace config {
     bool stream;  ///< Enable audio streaming to clients
     bool install_steam_drivers;  ///< Install Steam audio drivers for enhanced compatibility
     bool external_audio;  ///< Windows capture-only mode; an external router owns endpoint defaults and formats.
+    bool mic_passthrough;  ///< Accept the client microphone and expose it on the host as a virtual microphone.
   };
 
   /**

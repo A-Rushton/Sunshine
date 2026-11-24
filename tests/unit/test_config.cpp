@@ -63,6 +63,10 @@ TEST(ConfigDefaultsTest, UsesAutomaticGamepadSelection) {
   EXPECT_EQ(config::input.gamepad, "auto");
 }
 
+TEST(ConfigDefaultsTest, MicPassthroughDefaultsOn) {
+  EXPECT_TRUE(config::audio.mic_passthrough);
+}
+
 TEST(ConfigDefaultsTest, TreatsFp16SdrCapturesAsLinear) {
   EXPECT_FALSE(config::video.fp16_sdr_gamma_encoded);
 }
@@ -261,6 +265,20 @@ TEST_F(ConfigPersistenceTest, ParsesBooleanOptionsCaseInsensitively) {
     config::apply_config_for_test(std::string {"fp16_sdr_gamma_encoded = "} + std::string {setting} + "\n");
     EXPECT_EQ(config::video.fp16_sdr_gamma_encoded, expected) << setting;
   }
+}
+
+TEST_F(ConfigPersistenceTest, MicPassthroughParsesDisabled) {
+  const auto original_audio = config::audio;
+  const auto restore_audio = util::fail_guard([original_audio]() {
+    config::audio = original_audio;
+  });
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::audio.mic_passthrough = true;
+  config::apply_config_for_test("mic_passthrough = disabled\n");
+  EXPECT_FALSE(config::audio.mic_passthrough);
 }
 
 TEST_F(ConfigPersistenceTest, ParsesHexIntegersWiderThanAnInt) {

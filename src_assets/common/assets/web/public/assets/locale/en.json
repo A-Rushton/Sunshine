@@ -329,6 +329,8 @@
     "max_bitrate_desc": "The maximum bitrate (in Kbps) that Sunshine will encode the stream at. If set to 0, it will always use the bitrate requested by Moonlight.",
     "max_stream_resolution": "Maximum Stream Resolution",
     "max_stream_resolution_desc": "The maximum resolution (formatted as WIDTHxHEIGHT, e.g. 2560x1440) that Sunshine will stream at. Larger client requests are downscaled, preserving aspect ratio. Lowering this reduces encoding latency on hosts where the encoder cannot keep up with the requested resolution. If empty, the resolution requested by Moonlight is used.",
+    "mic_passthrough": "Accept Client Microphone",
+    "mic_passthrough_desc": "Allow a connected Moonlight client to send its microphone to this host as the Sunshine Microphone device. Requires the virtual microphone to be installed (Troubleshooting → Virtual Microphone).",
     "minimum_fps_target": "Minimum FPS Target",
     "minimum_fps_target_desc": "The lowest effective FPS a stream can reach. A value of 0 is treated as roughly half of the stream's FPS. A setting of 20 is recommended if you stream 24 or 30fps content.",
     "min_log_level": "Log Level",

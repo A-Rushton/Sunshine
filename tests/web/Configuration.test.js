@@ -1,8 +1,10 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
+import { ref } from 'vue'
 
 import configTabs from '../../src_assets/common/assets/web/configs/config_tabs.json'
 import DisplayDeviceOptions from '../../src_assets/common/assets/web/configs/tabs/audiovideo/DisplayDeviceOptions.vue'
+import AudioVideo from '../../src_assets/common/assets/web/configs/tabs/AudioVideo.vue'
 import Advanced from '../../src_assets/common/assets/web/configs/tabs/Advanced.vue'
 import General from '../../src_assets/common/assets/web/configs/tabs/General.vue'
 import Inputs from '../../src_assets/common/assets/web/configs/tabs/Inputs.vue'
@@ -257,5 +259,33 @@ describe('gamepad input configuration', () => {
       'auto', 'x360', 'ds4',
     ])
     expect(wrapper.get('#gamepad').element.value).toBe('auto')
+  })
+
+  it.each([
+    ['macos', true],
+    ['windows', false],
+    ['linux', false],
+    ['freebsd', false],
+  ])('shows the mic_passthrough checkbox only on macOS (%s)', (platform, expected) => {
+    const config = structuredClone(configTabs.find(tab => tab.id === 'av').options)
+    const wrapper = mount(AudioVideo, {
+      props: { platform, config },
+      global: {
+        mocks: { $t: key => key },
+        provide: {
+          platform: ref(platform),
+          i18n: { t: key => key },
+        },
+        stubs: {
+          AdapterNameSelector: true,
+          DisplayOutputSelector: true,
+          DisplayDeviceOptions: true,
+          DisplayModesSettings: true,
+        },
+      },
+    })
+
+    expect(config.mic_passthrough).toBe('enabled')
+    expect(wrapper.find('#mic_passthrough').exists()).toBe(expected)
   })
 })

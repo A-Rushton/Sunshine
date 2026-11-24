@@ -87,6 +87,18 @@ const config = ref(props.config)
       </template>
     </PlatformLayout>
 
+    <PlatformLayout :platform="platform">
+      <template #macos>
+        <!-- Accept Client Microphone -->
+        <Checkbox class="mb-3"
+                  id="mic_passthrough"
+                  locale-prefix="config"
+                  v-model="config.mic_passthrough"
+                  default="true"
+        ></Checkbox>
+      </template>
+    </PlatformLayout>
+
     <AdapterNameSelector
         :platform="platform"
         :config="config"
