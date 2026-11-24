@@ -54,3 +54,10 @@ add_custom_command(TARGET sunshine_virtual_mic POST_BUILD
         COMMAND "${CMAKE_COMMAND}" -E copy_directory
                 "$<TARGET_BUNDLE_DIR:sunshine_virtual_mic>" "${_bundle_resources_dir}/${SUNSHINE_VMIC_BUNDLE_NAME}"
         VERBATIM)
+
+# Changing the bundle's resources invalidates the app signature. When only the plugin was rebuilt, sign the existing app again.
+add_custom_command(TARGET sunshine_virtual_mic POST_BUILD
+        COMMENT "Re-signing app bundle in build tree"
+        COMMAND /bin/sh -c [=[test -f "$1" || exit 0; exec /usr/bin/codesign --force --sign "$2" --entitlements "$3" "$4"]=]
+                sh "$<TARGET_FILE_DIR:sunshine>/${SUNSHINE_MACOS_APP_NAME}" "${SUNSHINE_CODESIGN_IDENTITY}" "${APPLE_ENTITLEMENTS_FILE}" "$<TARGET_BUNDLE_DIR:sunshine>"
+        VERBATIM)

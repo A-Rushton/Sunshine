@@ -5,7 +5,7 @@ if (SUNSHINE_BUILD_HOMEBREW)
 else()
     # .app build
     set_target_properties(sunshine PROPERTIES
-            OUTPUT_NAME "${CMAKE_PROJECT_NAME}"
+            OUTPUT_NAME "${SUNSHINE_MACOS_APP_NAME}"
             MACOSX_BUNDLE_BUNDLE_NAME "${SUNSHINE_MACOS_APP_NAME}"
             MACOSX_BUNDLE_GUI_IDENTIFIER "${SUNSHINE_MACOS_BUNDLE_ID}"
             MACOSX_BUNDLE_INFO_PLIST "${APPLE_PLIST_FILE}"
@@ -22,6 +22,13 @@ else()
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                     "${PROJECT_SOURCE_DIR}/src_assets/macos/build/sunshine.icns"
                     "${_bundle_resources_dir}/sunshine.icns"
+            VERBATIM)
+
+    # A relink leaves only the linker's ad-hoc signature, which does not bind Info.plist or resources.
+    add_custom_command(TARGET sunshine POST_BUILD
+            COMMENT "Signing app bundle in build tree"
+            COMMAND /usr/bin/codesign --force --sign "${SUNSHINE_CODESIGN_IDENTITY}"
+                    --entitlements "${APPLE_ENTITLEMENTS_FILE}" "$<TARGET_BUNDLE_DIR:sunshine>"
             VERBATIM)
 
     include(${CMAKE_MODULE_PATH}/targets/macos_virtual_mic.cmake)

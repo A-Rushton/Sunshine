@@ -12,7 +12,7 @@ else()
     # Build an .app
     set(CMAKE_MACOSX_BUNDLE YES)
 
-    set(MAC_BUNDLE_NAME "${CMAKE_PROJECT_NAME}.app")
+    set(MAC_BUNDLE_NAME "${SUNSHINE_MACOS_APP_NAME}.app")
     set(MAC_BUNDLE_CONTENTS "${MAC_BUNDLE_NAME}/Contents")
     set(MAC_BUNDLE_RESOURCES "${MAC_BUNDLE_CONTENTS}/Resources")
 
@@ -63,7 +63,7 @@ qt6_deploy_runtime_dependencies(
 
     # Pull in non-system dylibs for a self-contained .app
     install(CODE "
-        set(_app \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_PROJECT_NAME}.app\")
+        set(_app \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${MAC_BUNDLE_NAME}\")
 
         message(STATUS \"Running fixup_bundle for: \${_app}\")
         include(BundleUtilities)
@@ -110,7 +110,17 @@ qt6_deploy_runtime_dependencies(
         endif()
 
         # SHOULD_SIGN is set only when publish_release is true or when manually building
-        if(\"\$ENV{SHOULD_SIGN}\" STREQUAL \"true\")
+        if(NOT \"\$ENV{SHOULD_SIGN}\" STREQUAL \"true\")
+          execute_process(COMMAND /usr/bin/codesign
+              --force --deep --sign \"${SUNSHINE_CODESIGN_IDENTITY}\"
+              --entitlements \"${APPLE_ENTITLEMENTS_FILE}\"
+              \"\${_app}\"
+              RESULT_VARIABLE rc_adhoc
+          )
+          if(NOT rc_adhoc EQUAL 0)
+              message(FATAL_ERROR \"codesign failed while signing .app\")
+          endif()
+        else()
           # Sign bundled frameworks and plugins before signing the app itself.
           set(_fw_dir \"\${_app}/Contents/Frameworks\")
           if(EXISTS \"\${_fw_dir}\")
@@ -160,7 +170,7 @@ qt6_deploy_runtime_dependencies(
     " COMPONENT Runtime)
 
     # DragNDrop
-    set(CPACK_BUNDLE_NAME "${CMAKE_PROJECT_NAME}")
+    set(CPACK_BUNDLE_NAME "${SUNSHINE_MACOS_APP_NAME}")
     set(CPACK_BUNDLE_PLIST "${APPLE_PLIST_FILE}")
     set(CPACK_BUNDLE_ICON "${PROJECT_SOURCE_DIR}/src_assets/macos/build/sunshine.icns")
     set(CPACK_PACKAGING_INSTALL_PREFIX "/")
