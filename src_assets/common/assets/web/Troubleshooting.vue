@@ -345,6 +345,12 @@
         </section>
       </div>
     </div>
+    <!-- Virtual microphone -->
+    <div class="card my-4 virtual-gamepad-card" v-if="platform === 'macos'">
+      <div class="card-body">
+        <VirtualMicrophone />
+      </div>
+    </div>
     <!-- Force Close App -->
     <div class="card my-4">
       <div class="card-body">
@@ -520,6 +526,7 @@
 
 <script>
     import Navbar from './Navbar.vue'
+    import VirtualMicrophone from './VirtualMicrophone.vue'
     import { apiFetch } from './fetch_utils'
     import {
       AlertCircle,
@@ -551,6 +558,7 @@
     export default {
       components: {
         Navbar,
+        VirtualMicrophone,
         AlertCircle,
         AlertTriangle,
         Check,
