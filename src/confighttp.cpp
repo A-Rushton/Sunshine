@@ -39,6 +39,7 @@
   #include <Windows.h>
 #elif defined(__APPLE__)
   #include "platform/macos/misc.h"
+  #include "platform/macos/virtual_mic_installer.h"
 
   #include <CoreFoundation/CoreFoundation.h>
 #endif
@@ -97,6 +98,9 @@ namespace confighttp {
 #endif
 #if defined(linux) || defined(__FreeBSD__) || defined(SUNSHINE_TESTS)
     using portal_token_path_provider_t = std::function<fs::path()>;  ///< Provider for the XDG Portal token path.
+#endif
+#if defined(__APPLE__) && defined(SUNSHINE_TESTS)
+    platf::vmic::installer_t *virtual_mic_installer_override = nullptr;  ///< Fake installer for HTTP tests.
 #endif
 
     /**
@@ -2356,6 +2360,144 @@ namespace confighttp {
     }
   }
 
+#if defined(__APPLE__) && defined(SUNSHINE_TESTS)
+  void set_virtual_mic_installer_for_testing(platf::vmic::installer_t *installer) {
+    virtual_mic_installer_override = installer;
+  }
+
+  void reset_virtual_mic_installer_for_testing() {
+    virtual_mic_installer_override = nullptr;
+  }
+#endif
+
+  namespace {
+    /**
+     * @brief Send a JSON body with an explicit HTTP status.
+     *
+     * @param response HTTP response object to populate.
+     * @param code HTTP status code.
+     * @param output_tree JSON body.
+     */
+    void send_json_status(const resp_https_t &response, SimpleWeb::StatusCode code, const nlohmann::json &output_tree) {
+      SimpleWeb::CaseInsensitiveMultimap headers;
+      headers.emplace("Content-Type", "application/json");
+      headers.emplace("X-Frame-Options", "DENY");
+      headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
+      response->write(code, output_tree.dump(), headers);
+    }
+
+#ifdef __APPLE__
+    /**
+     * @brief Return the virtual microphone installer used by the Web UI.
+     *
+     * @return Process-wide installer, or the test override.
+     */
+    platf::vmic::installer_t &virtual_mic_installer() {
+  #ifdef SUNSHINE_TESTS
+      if (virtual_mic_installer_override != nullptr) {
+        return *virtual_mic_installer_override;
+      }
+  #endif
+      return platf::vmic::installer();
+    }
+
+    /**
+     * @brief Build the Web UI virtual microphone status.
+     *
+     * @param installer Installer to report on.
+     * @return Virtual microphone status JSON.
+     */
+    nlohmann::json build_virtual_mic_status(const platf::vmic::installer_t &installer) {
+      nlohmann::json output_tree;
+      output_tree["supported"] = true;
+      output_tree["state"] = platf::vmic::status_name(installer.status());
+      output_tree["job"] = platf::vmic::job_name(installer.job());
+      const auto error = installer.last_error();
+      output_tree["last_error"] = error ? nlohmann::json(*error) : nlohmann::json(nullptr);
+      return output_tree;
+    }
+#endif
+
+    /**
+     * @brief Authenticate, validate CSRF, and start a virtual microphone install or uninstall job.
+     *
+     * @param response HTTP response object to populate.
+     * @param request HTTP request carrying the client identity and CSRF token.
+     * @param install True to install, false to uninstall.
+     */
+    void start_virtual_mic_job(const resp_https_t &response, const req_https_t &request, [[maybe_unused]] bool install) {
+      if (!authenticate(response, request)) {
+        return;
+      }
+      const auto client_id = get_client_id(request);
+      if (!validate_csrf_token(response, request, client_id)) {
+        return;
+      }
+
+      print_req(request);
+
+#ifdef __APPLE__
+      auto &installer = virtual_mic_installer();
+      const bool started = install ? installer.begin_install() : installer.begin_uninstall();
+      if (!started) {
+        nlohmann::json output_tree = build_virtual_mic_status(installer);
+        output_tree["error"] = "A virtual microphone job is already running.";
+        send_json_status(response, SimpleWeb::StatusCode::client_error_conflict, output_tree);
+        return;
+      }
+      send_json_status(response, SimpleWeb::StatusCode::success_accepted, build_virtual_mic_status(installer));
+#else
+      bad_request(response, "The virtual microphone is not supported on this host.");
+#endif
+    }
+  }  // namespace
+
+  /**
+   * @brief Get the host virtual microphone installation state and any running install job.
+   *
+   * @param response HTTP response object.
+   * @param request Authenticated HTTP request.
+   *
+   * @api_examples{/api/virtual-mic/status|:| GET|:| null}
+   */
+  void getVirtualMicStatus(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+#ifdef __APPLE__
+    send_response(response, build_virtual_mic_status(virtual_mic_installer()));
+#else
+    send_response(response, {{"supported", false}});
+#endif
+  }
+
+  /**
+   * @brief Install the host virtual microphone. The host shows an administrator prompt.
+   *
+   * @param response HTTP response object.
+   * @param request Authenticated, CSRF protected request.
+   *
+   * @api_examples{/api/virtual-mic/install|:| POST|:| null}
+   */
+  void installVirtualMic(const resp_https_t &response, const req_https_t &request) {
+    start_virtual_mic_job(response, request, true);
+  }
+
+  /**
+   * @brief Uninstall the host virtual microphone. The host shows an administrator prompt.
+   *
+   * @param response HTTP response object.
+   * @param request Authenticated, CSRF protected request.
+   *
+   * @api_examples{/api/virtual-mic/uninstall|:| POST|:| null}
+   */
+  void uninstallVirtualMic(const resp_https_t &response, const req_https_t &request) {
+    start_virtual_mic_job(response, request, false);
+  }
+
   /**
    * @brief Checks whether a directory entry qualifies as an executable file.
    * @param entry The directory entry to check.
@@ -2606,6 +2748,9 @@ namespace confighttp {
     server.resource["^/api/virtual-input/license$"]["GET"] = getVirtualInputLicense;
     server.resource["^/api/virtual-input/license$"]["POST"] = updateVirtualInputLicense;
     server.resource["^/api/virtual-input/status$"]["GET"] = getVirtualInputStatus;
+    server.resource["^/api/virtual-mic/status$"]["GET"] = getVirtualMicStatus;
+    server.resource["^/api/virtual-mic/install$"]["POST"] = installVirtualMic;
+    server.resource["^/api/virtual-mic/uninstall$"]["POST"] = uninstallVirtualMic;
 
     // static/dynamic resources
     server.resource["^/images/sunshine.ico$"]["GET"] = getFaviconImage;

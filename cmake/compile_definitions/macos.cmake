@@ -65,6 +65,8 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/macos/sc_capture_loop.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/virtual_mic.mm"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/virtual_mic_feed.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/virtual_mic_installer.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/virtual_mic_installer.mm"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/vt_encoder.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/vt_encoder.mm"
         "${tpcircularbuffer_SOURCE_DIR}/TPCircularBuffer.c"

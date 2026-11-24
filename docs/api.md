@@ -99,3 +99,12 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 
 ## GET /api/virtual-input/status
 @copydoc confighttp::getVirtualInputStatus()
+
+## GET /api/virtual-mic/status
+@copydoc confighttp::getVirtualMicStatus()
+
+## POST /api/virtual-mic/install
+@copydoc confighttp::installVirtualMic()
+
+## POST /api/virtual-mic/uninstall
+@copydoc confighttp::uninstallVirtualMic()

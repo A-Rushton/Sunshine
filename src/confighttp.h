@@ -25,6 +25,12 @@
  */
 #define WEB_DIR SUNSHINE_ASSETS_DIR "/web/"
 
+#ifdef __APPLE__
+namespace platf::vmic {
+  class installer_t;
+}
+#endif
+
 namespace confighttp {
   constexpr auto PORT_HTTPS = 1;  ///< GameStream port offset for port https.
 
@@ -192,6 +198,30 @@ namespace confighttp {
 
   void getVirtualInputLicense(const resp_https_t &response, const req_https_t &request);
 
+  /**
+   * @brief Report the host virtual microphone state and install job.
+   *
+   * @param response HTTPS response receiving the status JSON.
+   * @param request Authenticated HTTPS request.
+   */
+  void getVirtualMicStatus(const resp_https_t &response, const req_https_t &request);
+
+  /**
+   * @brief Start installing the host virtual microphone.
+   *
+   * @param response HTTPS response receiving the status JSON.
+   * @param request Authenticated, CSRF protected request.
+   */
+  void installVirtualMic(const resp_https_t &response, const req_https_t &request);
+
+  /**
+   * @brief Start uninstalling the host virtual microphone.
+   *
+   * @param response HTTPS response receiving the status JSON.
+   * @param request Authenticated, CSRF protected request.
+   */
+  void uninstallVirtualMic(const resp_https_t &response, const req_https_t &request);
+
   void updateVirtualInputLicense(const resp_https_t &response, const req_https_t &request);
 
   void resetPortalToken(const resp_https_t &response, const req_https_t &request);
@@ -247,6 +277,20 @@ namespace confighttp {
    * @param value Mutable sensitive string to overwrite and clear.
    */
   void clear_sensitive_string_for_testing(std::string &value);
+
+  #ifdef __APPLE__
+  /**
+   * @brief Route virtual microphone requests to a test installer.
+   *
+   * @param installer Installer owned by the test; must outlive its use.
+   */
+  void set_virtual_mic_installer_for_testing(platf::vmic::installer_t *installer);
+
+  /**
+   * @brief Restore the process-wide virtual microphone installer after a unit test.
+   */
+  void reset_virtual_mic_installer_for_testing();
+  #endif
 #endif
 
   // Browse helper functions (also exposed for unit testing)

@@ -13,10 +13,12 @@
 // standard includes
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -38,6 +40,10 @@
 
 #ifdef SUNSHINE_BUILD_PORTAL
   #include <src/platform/linux/misc.h>
+#endif
+
+#ifdef __APPLE__
+  #include <src/platform/macos/virtual_mic_installer.h>
 #endif
 
 using namespace std::literals;
@@ -115,8 +121,53 @@ protected:
   std::filesystem::path key_file;
   std::filesystem::path web_dir_test_file;
 
+#ifdef __APPLE__
+  /**
+   * @brief Fake privileged runner so no test ever reaches osascript.
+   */
+  struct vmic_fake_runner_t {
+    std::mutex mutex;
+    std::condition_variable cv;
+    int calls = 0;
+    bool block = false;
+  };
+
+  std::shared_ptr<vmic_fake_runner_t> vmic_runner = std::make_shared<vmic_fake_runner_t>();
+  std::unique_ptr<platf::vmic::installer_t> vmic_installer;
+
+  void use_fake_vmic_installer() {
+    confighttp::reset_virtual_mic_installer_for_testing();
+    vmic_installer = std::make_unique<platf::vmic::installer_t>(
+      std::filesystem::temp_directory_path(),
+      [runner = vmic_runner](const std::string &, std::chrono::seconds, std::stop_token stop) {
+        std::unique_lock lock {runner->mutex};
+        ++runner->calls;
+        runner->cv.notify_all();
+        while (runner->block && !stop.stop_requested()) {
+          runner->cv.wait_for(lock, std::chrono::milliseconds(5));
+        }
+        return platf::vmic::privileged_result {0, false, ""};
+      },
+      [] {
+        return platf::virtual_mic_status_e::not_installed;
+      },
+      std::chrono::seconds {120},
+      std::chrono::milliseconds {0}
+    );
+    confighttp::set_virtual_mic_installer_for_testing(vmic_installer.get());
+  }
+
+  int vmic_runner_calls() const {
+    std::lock_guard lock {vmic_runner->mutex};
+    return vmic_runner->calls;
+  }
+#endif
+
   void SetUp() override {
     BaseTest::SetUp();
+#ifdef __APPLE__
+    use_fake_vmic_installer();
+#endif
     nvhttp::expire_pair_sessions(std::chrono::steady_clock::time_point::max());
     confighttp::set_virtual_input_license_status_provider_for_testing([]() {
       lvh::LicenseStatus license;
@@ -336,6 +387,9 @@ protected:
     };
 
     server->resource["^/virtual-input-status-test$"]["GET"] = confighttp::getVirtualInputStatus;
+    server->resource["^/virtual-mic-status-test$"]["GET"] = confighttp::getVirtualMicStatus;
+    server->resource["^/virtual-mic-install-test$"]["POST"] = confighttp::installVirtualMic;
+    server->resource["^/virtual-mic-uninstall-test$"]["POST"] = confighttp::uninstallVirtualMic;
     server->resource["^/virtual-input-license-test$"]["GET"] = confighttp::getVirtualInputLicense;
     server->resource["^/virtual-input-license-test$"]["POST"] = confighttp::updateVirtualInputLicense;
     server->resource["^/permissions-test$"]["GET"] = confighttp::getPermissions;
@@ -381,6 +435,14 @@ protected:
     confighttp::reset_virtual_input_license_status_provider_for_testing();
     confighttp::reset_permission_statuses_for_testing();
     confighttp::reset_portal_token_path_provider_for_testing();
+#ifdef __APPLE__
+    confighttp::reset_virtual_mic_installer_for_testing();
+    {
+      std::lock_guard lock {vmic_runner->mutex};
+      vmic_runner->block = false;
+    }
+    vmic_installer.reset();
+#endif
 
     config::sunshine.username = saved_username;
     config::sunshine.password = saved_password;
@@ -676,6 +738,76 @@ TEST_F(ConfigHttpTest, PairingMutationsRejectCrossOriginRestRequestsWithoutCsrfT
   EXPECT_TRUE(delete_response->content.string().contains("Missing CSRF token"));
   EXPECT_EQ(nvhttp::get_pending_pairings().size(), 1);
 }
+
+TEST_F(ConfigHttpTest, VirtualMicStatusRequiresAuth) {
+  const auto unauthenticated = client->request("GET", "/virtual-mic-status-test");
+  EXPECT_EQ(unauthenticated->status_code, "401 Unauthorized");
+
+  SimpleWeb::CaseInsensitiveMultimap headers;
+  headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  const auto response = client->request("GET", "/virtual-mic-status-test", "", headers);
+  ASSERT_EQ(response->status_code, "200 OK");
+  const auto body = nlohmann::json::parse(response->content.string());
+#ifdef __APPLE__
+  EXPECT_EQ(body.at("supported"), true);
+  EXPECT_EQ(body.at("state"), "not_installed");
+  EXPECT_EQ(body.at("job"), "idle");
+  EXPECT_TRUE(body.at("last_error").is_null());
+#else
+  EXPECT_EQ(body, nlohmann::json({{"supported", false}}));
+#endif
+}
+
+TEST_F(ConfigHttpTest, VirtualMicInstallRequiresCsrf) {
+  for (const auto *path : {"/virtual-mic-install-test", "/virtual-mic-uninstall-test"}) {
+    SimpleWeb::CaseInsensitiveMultimap unauthenticated_headers;
+    unauthenticated_headers.emplace("Content-Type", "application/json");
+    const auto unauthenticated = client->request("POST", path, "", unauthenticated_headers);
+    EXPECT_EQ(unauthenticated->status_code, "401 Unauthorized") << path;
+
+    SimpleWeb::CaseInsensitiveMultimap headers;
+    headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+    headers.emplace("Content-Type", "application/json");
+    headers.emplace("Origin", "https://example.invalid");
+    const auto response = client->request("POST", path, "", headers);
+    EXPECT_EQ(response->status_code, "400 Bad Request") << path;
+    EXPECT_TRUE(response->content.string().contains("Missing CSRF token")) << path;
+  }
+#ifdef __APPLE__
+  EXPECT_EQ(vmic_runner_calls(), 0);
+  EXPECT_EQ(vmic_installer->job(), platf::vmic::job_e::idle);
+#endif
+}
+
+#ifdef __APPLE__
+TEST_F(ConfigHttpTest, VirtualMicInstallReturns409WhenBusy) {
+  {
+    std::lock_guard lock {vmic_runner->mutex};
+    vmic_runner->block = true;
+  }
+
+  const auto started = client->request("POST", "/virtual-mic-install-test", "", authenticated_json_headers());
+  ASSERT_EQ(started->status_code, "202 Accepted");
+  const auto body = nlohmann::json::parse(started->content.string());
+  EXPECT_EQ(body.at("supported"), true);
+  EXPECT_EQ(body.at("job"), "installing");
+
+  const auto second_install = client->request("POST", "/virtual-mic-install-test", "", authenticated_json_headers());
+  EXPECT_EQ(second_install->status_code, "409 Conflict");
+  const auto uninstall = client->request("POST", "/virtual-mic-uninstall-test", "", authenticated_json_headers());
+  EXPECT_EQ(uninstall->status_code, "409 Conflict");
+
+  {
+    std::lock_guard lock {vmic_runner->mutex};
+    vmic_runner->block = false;
+  }
+}
+#else
+TEST_F(ConfigHttpTest, VirtualMicInstallReturns400WhenUnsupported) {
+  const auto response = client->request("POST", "/virtual-mic-install-test", "", authenticated_json_headers());
+  EXPECT_EQ(response->status_code, "400 Bad Request");
+}
+#endif
 
 TEST_F(ConfigHttpTest, PairingRestApiListsAuthenticatedPendingRequests) {
   const std::string pairing_id = insert_pending_pairing();
