@@ -137,4 +137,77 @@ describe('VirtualMicrophone', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('Another install or uninstall is already running.')
   })
+
+  describe('error handling', () => {
+    const unreachable = en.troubleshooting.virtual_mic_unreachable
+
+    it('keeps the section visible and shows the error when the initial GET returns 500', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({}, 500)))
+      const wrapper = mount(VirtualMicrophone, { global: { mocks: { $t: t } } })
+      await flushPromises()
+      expect(wrapper.get('.alert-danger').text()).toContain(unreachable)
+    })
+
+    it('keeps the state and shows the server error when a POST returns 400', async () => {
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      const { wrapper } = await mountMic([status('ready')], () => jsonResponse({ error: 'Invalid CSRF token' }, 400))
+      await buttons(wrapper)[0].trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.alert-danger').text()).toContain('Invalid CSRF token')
+      expect(wrapper.text()).toContain('Installed')
+      expect(buttons(wrapper).map(b => b.text())).toEqual(['Uninstall'])
+    })
+
+    it('shows a generic error when a POST fails at the network level', async () => {
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      const { wrapper } = await mountMic([status('ready')], () => { throw new TypeError('Failed to fetch') })
+      await buttons(wrapper)[0].trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.alert-danger').text()).toContain(unreachable)
+    })
+
+    it('recovers when a poll fails once', async () => {
+      let calls = 0
+      vi.stubGlobal('fetch', vi.fn(async () => {
+        calls++
+        if (calls === 2) throw new TypeError('Failed to fetch')
+        return jsonResponse(calls === 1 ? status('not_installed', 'installing') : status('ready'))
+      }))
+      const wrapper = mount(VirtualMicrophone, { global: { mocks: { $t: t } } })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(wrapper.text()).toContain(unreachable)
+      expect(wrapper.text()).toContain('Waiting for administrator approval')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(wrapper.text()).not.toContain('Waiting for administrator approval')
+      expect(wrapper.text()).not.toContain(unreachable)
+      expect(wrapper.text()).toContain('Installed')
+    })
+
+    it('stops polling after repeated failures and re-enables the buttons', async () => {
+      let calls = 0
+      vi.stubGlobal('fetch', vi.fn(async () => {
+        if (++calls === 1) return jsonResponse(status('not_installed', 'installing'))
+        throw new TypeError('Failed to fetch')
+      }))
+      const wrapper = mount(VirtualMicrophone, { global: { mocks: { $t: t } } })
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(wrapper.text()).toContain(unreachable)
+      expect(wrapper.text()).not.toContain('Waiting for administrator approval')
+      expect(buttons(wrapper).every(b => b.attributes('disabled') === undefined)).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+      expect(calls).toBe(11)
+    })
+
+    it('leaves no timer when unmounted while a request is in flight', async () => {
+      let release
+      vi.stubGlobal('fetch', vi.fn(() => new Promise(resolve => { release = resolve })))
+      const wrapper = mount(VirtualMicrophone, { global: { mocks: { $t: t } } })
+      wrapper.unmount()
+      release(jsonResponse(status('not_installed', 'installing')))
+      await flushPromises()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+  })
 })

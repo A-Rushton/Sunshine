@@ -725,6 +725,7 @@
     "virtual_mic_ready": "Installed — select \"Sunshine Microphone\" as the input in your apps",
     "virtual_mic_reinstall": "Reinstall",
     "virtual_mic_uninstall": "Uninstall",
+    "virtual_mic_unreachable": "Could not reach Sunshine. Check that it is running and try again.",
     "virtual_mic_waiting": "Waiting for administrator approval on the host…",
     "virtualhid_benefit_features": "Supports controller-specific features such as motion, touchpads, LEDs, and adaptive triggers when available.",
     "virtualhid_benefit_features_title": "Modern Controller Features",
