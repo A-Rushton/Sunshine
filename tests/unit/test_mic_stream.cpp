@@ -9,19 +9,28 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <numbers>
+#include <regex>
+#include <sstream>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 // lib includes
 #include <boost/asio.hpp>
+#include <boost/log/core.hpp>
+#include <boost/log/sinks/sync_frontend.hpp>
+#include <boost/log/sinks/text_ostream_backend.hpp>
+#include <boost/make_shared.hpp>
 #include <opus/opus.h>
 
 // local includes
 #include <src/config.h>
+#include <src/logging.h>
 #include <src/mic_stream.h>
 
 using namespace std::literals;
@@ -178,6 +187,33 @@ namespace {
     boost::asio::io_context _io;
     udp::socket _socket;
     udp::endpoint _target;
+  };
+
+  class log_capture_t {
+  public:
+    log_capture_t() {
+      using sink_t = boost::log::sinks::synchronous_sink<boost::log::sinks::text_ostream_backend>;
+      auto backend = boost::make_shared<boost::log::sinks::text_ostream_backend>();
+      backend->add_stream(boost::shared_ptr<std::ostream>(&_stream, [](std::ostream *) {}));
+      backend->auto_flush(true);
+      _sink = boost::make_shared<sink_t>(backend);
+      boost::log::core::get()->add_sink(_sink);
+    }
+
+    ~log_capture_t() {
+      boost::log::core::get()->remove_sink(_sink);
+    }
+
+    log_capture_t(const log_capture_t &) = delete;
+    log_capture_t &operator=(const log_capture_t &) = delete;
+
+    std::string text() const {
+      return _stream.str();
+    }
+
+  private:
+    std::ostringstream _stream;
+    boost::shared_ptr<boost::log::sinks::sink> _sink;
   };
 }  // namespace
 
@@ -338,4 +374,49 @@ TEST_F(MicStream, AnnounceSurvivesMissingVirtualMic) {
   mic::on_announce(mic::client_feature_flag, true, 4, test_key());
   EXPECT_FALSE(mic::owned());
   EXPECT_TRUE(mic::available());
+}
+
+/**
+ * Manual check: run with SUNSHINE_MANUAL_MIC_TEST=1 while recording "Sunshine Microphone"; expect a clean 440 Hz tone for 10 s.
+ */
+TEST_F(MicStream, ManualToneToVirtualMic) {
+  const char *enabled = std::getenv("SUNSHINE_MANUAL_MIC_TEST");
+  if (enabled == nullptr || std::string_view(enabled) != "1") {
+    GTEST_SKIP() << "set SUNSHINE_MANUAL_MIC_TEST=1 and record \"Sunshine Microphone\" during the run";
+  }
+  mic::set_status_provider_for_tests({});
+  mic::set_sink_factory_for_tests({});
+  if (platf::virtual_mic_status() != platf::virtual_mic_status_e::ready) {
+    GTEST_SKIP() << "the virtual microphone is not ready";
+  }
+
+  constexpr std::uint32_t frames = 1000;
+  constexpr auto frame_period = 10ms;
+  log_capture_t log;
+  {
+    running_socket_t running;
+    ASSERT_TRUE(running.socket->attach(1, test_key()));
+
+    packet_source_t source;
+    client_t client {running.endpoint()};
+    const auto start = std::chrono::steady_clock::now();
+    for (std::uint32_t n = 0; n < frames; n++) {
+      std::this_thread::sleep_until(start + n * frame_period);
+      client.send(source.packet(n));
+    }
+    std::this_thread::sleep_for(100ms);
+
+    const auto socket_stats = running.socket->stats();
+    EXPECT_EQ(socket_stats.unattached, 0);
+    EXPECT_EQ(socket_stats.foreign, 0);
+    running.socket->detach(1);
+  }
+
+  const auto text = log.text();
+  std::cout << text;
+  std::smatch match;
+  ASSERT_TRUE(std::regex_search(text, match, std::regex {"packets (\\d+), rejected (\\d+).*resyncs (\\d+)"})) << "no receiver stats logged";
+  EXPECT_EQ(std::stoull(match[1]), frames);
+  EXPECT_EQ(std::stoull(match[2]), 0);
+  EXPECT_EQ(std::stoull(match[3]), 0);
 }
