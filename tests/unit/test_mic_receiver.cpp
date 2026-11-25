@@ -25,9 +25,11 @@ namespace {
     std::size_t samples = 0;
     std::size_t resets = 0;
     std::vector<std::size_t> samples_at_reset;
+    std::vector<float> pcm;
 
-    void submit(std::span<const float> pcm) override {
-      samples += pcm.size();
+    void submit(std::span<const float> frame) override {
+      samples += frame.size();
+      pcm.insert(pcm.end(), frame.begin(), frame.end());
     }
 
     void reset() override {
@@ -102,6 +104,38 @@ namespace {
   };
 
   constexpr std::size_t frame = mic::samples_per_frame;
+
+  class reference_decoder_t {
+  public:
+    reference_decoder_t() {
+      int error = 0;
+      _decoder.reset(opus_decoder_create(48000, 1, &error));
+      EXPECT_EQ(error, OPUS_OK);
+    }
+
+    void decode(const bytes_t &opus) {
+      run(opus.data(), (opus_int32) opus.size(), 0);
+    }
+
+    void fec(const bytes_t &opus) {
+      run(opus.data(), (opus_int32) opus.size(), 1);
+    }
+
+    void conceal() {
+      run(nullptr, 0, 0);
+    }
+
+    std::vector<float> pcm;
+
+  private:
+    void run(const std::uint8_t *data, opus_int32 size, int fec) {
+      std::vector<float> out(frame);
+      EXPECT_EQ(opus_decode_float(_decoder.get(), data, size, out.data(), (int) frame, fec), (int) frame);
+      pcm.insert(pcm.end(), out.begin(), out.end());
+    }
+
+    std::unique_ptr<OpusDecoder, decltype(&opus_decoder_destroy)> _decoder {nullptr, opus_decoder_destroy};
+  };
 }  // namespace
 
 TEST(MicReceiver, InOrderStreamSubmitsAllFrames) {
@@ -143,6 +177,23 @@ TEST(MicReceiver, SingleLossRecoveredWithFec) {
   EXPECT_EQ(stats.fec_recovered, 1);
   EXPECT_EQ(stats.concealed, 0);
   EXPECT_EQ(stats.lost, 1);
+
+  reference_decoder_t reference;
+  for (std::uint32_t i = 0; i < 50; i++) {
+    if (i == 11) {
+      reference.fec(stream.opus_frame(i));
+    }
+    if (i != 10) {
+      reference.decode(stream.opus_frame(i));
+    }
+  }
+  EXPECT_EQ(sink.pcm, reference.pcm);
+  const auto recovered = std::vector<float>(sink.pcm.begin() + 10 * frame, sink.pcm.begin() + 11 * frame);
+  float energy = 0;
+  for (auto sample : recovered) {
+    energy += sample * sample;
+  }
+  EXPECT_GT(energy / frame, 0.01f);
   EXPECT_EQ(stats.packets, 49);
 }
 
@@ -165,6 +216,19 @@ TEST(MicReceiver, ShortBurstConcealed) {
   EXPECT_EQ(stats.fec_recovered, 1);
   EXPECT_EQ(stats.lost, 3);
   EXPECT_EQ(stats.resyncs, 0);
+
+  reference_decoder_t reference;
+  for (std::uint32_t i = 0; i < 50; i++) {
+    if (i == 13) {
+      reference.conceal();
+      reference.conceal();
+      reference.fec(stream.opus_frame(i));
+    }
+    if (i < 10 || i > 12) {
+      reference.decode(stream.opus_frame(i));
+    }
+  }
+  EXPECT_EQ(sink.pcm, reference.pcm);
 }
 
 TEST(MicReceiver, LongGapResyncsWithoutStaleAudio) {
@@ -189,6 +253,18 @@ TEST(MicReceiver, LongGapResyncsWithoutStaleAudio) {
   EXPECT_EQ(stats.fec_recovered, 0);
   ASSERT_EQ(sink.resets, 1);
   EXPECT_EQ(sink.samples_at_reset[0], 20 * frame);
+
+  reference_decoder_t before;
+  for (std::uint32_t i = 0; i < 20; i++) {
+    before.decode(stream.opus_frame(i));
+  }
+  reference_decoder_t after;
+  for (std::uint32_t i = 50; i < 70; i++) {
+    after.decode(stream.opus_frame(i));
+  }
+  auto expected = before.pcm;
+  expected.insert(expected.end(), after.pcm.begin(), after.pcm.end());
+  EXPECT_EQ(sink.pcm, expected);
 }
 
 TEST(MicReceiver, GapOfSixFramesResyncsButFiveDoesNot) {
