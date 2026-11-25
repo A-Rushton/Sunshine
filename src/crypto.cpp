@@ -217,6 +217,71 @@ namespace crypto {
       return encrypt(plaintext, tagged_cipher, tagged_cipher + tag_size, iv);
     }
 
+    int gcm_t::encrypt(std::string_view plaintext, std::span<const std::uint8_t> aad, std::uint8_t *tag, std::uint8_t *ciphertext, aes_t *iv) {
+      if (!encrypt_ctx && init_encrypt_gcm(encrypt_ctx, &key, iv, padding)) {
+        return -1;
+      }
+
+      if (EVP_EncryptInit_ex(encrypt_ctx.get(), nullptr, nullptr, nullptr, iv->data()) != 1) {
+        return -1;
+      }
+
+      int len;
+      if (!aad.empty() && EVP_EncryptUpdate(encrypt_ctx.get(), nullptr, &len, aad.data(), (int) aad.size()) != 1) {
+        return -1;
+      }
+
+      int update_outlen = 0;
+      if (!plaintext.empty() && EVP_EncryptUpdate(encrypt_ctx.get(), ciphertext, &update_outlen, (const std::uint8_t *) plaintext.data(), (int) plaintext.size()) != 1) {
+        return -1;
+      }
+
+      int final_outlen;
+      if (EVP_EncryptFinal_ex(encrypt_ctx.get(), ciphertext + update_outlen, &final_outlen) != 1) {
+        return -1;
+      }
+
+      if (EVP_CIPHER_CTX_ctrl(encrypt_ctx.get(), EVP_CTRL_GCM_GET_TAG, tag_size, tag) != 1) {
+        return -1;
+      }
+
+      return update_outlen + final_outlen;
+    }
+
+    int gcm_t::decrypt(std::string_view ciphertext, std::span<const std::uint8_t> aad, const std::uint8_t *tag, std::vector<std::uint8_t> &plaintext, aes_t *iv) {
+      if (!decrypt_ctx && init_decrypt_gcm(decrypt_ctx, &key, iv, padding)) {
+        return -1;
+      }
+
+      if (EVP_DecryptInit_ex(decrypt_ctx.get(), nullptr, nullptr, nullptr, iv->data()) != 1) {
+        return -1;
+      }
+
+      int len;
+      if (!aad.empty() && EVP_DecryptUpdate(decrypt_ctx.get(), nullptr, &len, aad.data(), (int) aad.size()) != 1) {
+        return -1;
+      }
+
+      plaintext.resize(ciphertext.size());
+
+      int update_outlen = 0;
+      if (!ciphertext.empty() && EVP_DecryptUpdate(decrypt_ctx.get(), plaintext.data(), &update_outlen, (const std::uint8_t *) ciphertext.data(), (int) ciphertext.size()) != 1) {
+        return -1;
+      }
+
+      if (EVP_CIPHER_CTX_ctrl(decrypt_ctx.get(), EVP_CTRL_GCM_SET_TAG, (int) tag_size, const_cast<std::uint8_t *>(tag)) != 1) {
+        return -1;
+      }
+
+      int final_outlen;
+      if (EVP_DecryptFinal_ex(decrypt_ctx.get(), plaintext.data() + update_outlen, &final_outlen) != 1) {
+        return -1;
+      }
+
+      plaintext.resize(update_outlen + final_outlen);
+      return 0;
+    }
+
     int ecb_t::decrypt(const std::string_view &cipher, std::vector<std::uint8_t> &plaintext) {
       auto fg = util::fail_guard([this]() {
         EVP_CIPHER_CTX_reset(decrypt_ctx.get());

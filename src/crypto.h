@@ -6,6 +6,10 @@
 
 // standard includes
 #include <array>
+#include <cstdint>
+#include <span>
+#include <string_view>
+#include <vector>
 
 // lib includes
 #include <openssl/evp.h>
@@ -320,6 +324,18 @@ namespace crypto {
       int encrypt(const std::string_view &plaintext, std::uint8_t *tagged_cipher, aes_t *iv);
 
       /**
+       * @brief Encrypt plaintext with AES-GCM, authenticating additional data.
+       *
+       * @param plaintext Plaintext bytes to encrypt.
+       * @param aad Additional authenticated data that is not encrypted.
+       * @param tag Buffer receiving the GCM tag (`tag_size` bytes).
+       * @param ciphertext Buffer receiving the ciphertext, at least `plaintext.size()` bytes.
+       * @param iv Initialization vector, used with its own length.
+       * @return Number of ciphertext bytes written, or -1 on error.
+       */
+      int encrypt(std::string_view plaintext, std::span<const std::uint8_t> aad, std::uint8_t *tag, std::uint8_t *ciphertext, aes_t *iv);
+
+      /**
        * @brief Decrypt ciphertext into the supplied plaintext buffer.
        *
        * @param cipher Ciphertext bytes to decrypt or output buffer for encryption.
@@ -328,6 +344,18 @@ namespace crypto {
        * @return Number of bytes written, signature bytes, or an error status depending on the overload.
        */
       int decrypt(const std::string_view &cipher, std::vector<std::uint8_t> &plaintext, aes_t *iv);
+
+      /**
+       * @brief Decrypt and verify AES-GCM ciphertext with additional authenticated data.
+       *
+       * @param ciphertext Ciphertext bytes to decrypt.
+       * @param aad Additional authenticated data that was bound at encryption.
+       * @param tag GCM tag (`tag_size` bytes) to verify.
+       * @param plaintext Output buffer, resized to the ciphertext length.
+       * @param iv Initialization vector, used with its own length.
+       * @return 0 on success, -1 on error or authentication failure.
+       */
+      int decrypt(std::string_view ciphertext, std::span<const std::uint8_t> aad, const std::uint8_t *tag, std::vector<std::uint8_t> &plaintext, aes_t *iv);
     };
 
     /**
