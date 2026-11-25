@@ -39,6 +39,13 @@ namespace mic {
   bool available();
 
   /**
+   * @brief Whether this host can accept a client microphone at all.
+   *
+   * @return True when the setting is on and the platform supports a virtual microphone.
+   */
+  bool enabled();
+
+  /**
    * @brief Claim the microphone for a launch session.
    *
    * @param launch_session_id Launch session claiming the microphone.
@@ -151,8 +158,10 @@ namespace mic {
    * @param mic_setup Whether this RTSP session performed the microphone SETUP.
    * @param launch_session_id Launch session of the stream.
    * @param key Session AES-128 key.
+   * @param still_running Evaluated under the registry lock; the claim is skipped when it returns false, so a
+   * session that already stopped, and whose release already ran, cannot leave a stale claim.
    */
-  void on_announce(std::uint32_t ml_feature_flags, bool mic_setup, std::uint32_t launch_session_id, const crypto::aes_t &key);
+  void on_announce(std::uint32_t ml_feature_flags, bool mic_setup, std::uint32_t launch_session_id, const crypto::aes_t &key, const std::function<bool()> &still_running);
 
   /**
    * @brief Detach a stopping stream session from the socket and release its ownership.

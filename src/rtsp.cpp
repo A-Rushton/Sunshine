@@ -1300,7 +1300,9 @@ namespace rtsp_stream {
       return;
     }
 
-    mic::on_announce((uint32_t) config.mlFeatureFlags, session.mic_setup, session.id, session.gcm_key);
+    mic::on_announce((uint32_t) config.mlFeatureFlags, session.mic_setup, session.id, session.gcm_key, [&stream_session] {
+      return stream::session::state(*stream_session) == stream::session::state_e::RUNNING;
+    });
 
     respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
   }

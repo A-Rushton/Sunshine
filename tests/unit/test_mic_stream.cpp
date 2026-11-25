@@ -101,6 +101,10 @@ namespace {
     std::unique_ptr<OpusEncoder, decltype(&opus_encoder_destroy)> _encoder {nullptr, opus_encoder_destroy};
   };
 
+  const std::function<bool()> always_running = [] {
+    return true;
+  };
+
   template<class F>
   bool wait_for(F &&predicate) {
     const auto deadline = std::chrono::steady_clock::now() + 2s;
@@ -337,7 +341,7 @@ TEST_F(MicStream, DetachedSocketDropsEverything) {
 
 TEST_F(MicStream, OwnershipReleasedOnSessionStop) {
   running_socket_t running;
-  mic::on_announce(mic::client_feature_flag, true, 7, test_key());
+  mic::on_announce(mic::client_feature_flag, true, 7, test_key(), always_running);
   ASSERT_TRUE(mic::owned());
   ASSERT_EQ(sinks->created, 1);
   EXPECT_FALSE(mic::available());
@@ -360,8 +364,46 @@ TEST_F(MicStream, OwnershipReleasedOnSessionStop) {
   EXPECT_EQ(sinks->samples, 0);
 }
 
+TEST_F(MicStream, AnnounceAfterSessionStoppedDoesNotClaim) {
+  running_socket_t running;
+  std::atomic<bool> running_state = true;
+  const auto state = [&running_state] {
+    return running_state.load();
+  };
+
+  running_state = false;
+  mic::on_session_stop(*running.socket, 5);
+  mic::on_announce(mic::client_feature_flag, true, 5, test_key(), state);
+  EXPECT_FALSE(mic::owned());
+  EXPECT_TRUE(mic::available());
+  EXPECT_EQ(sinks->created, 0);
+
+  running_state = true;
+  mic::on_announce(mic::client_feature_flag, true, 6, test_key(), state);
+  EXPECT_TRUE(mic::owned());
+}
+
+TEST_F(MicStream, EnabledRequiresSettingAndPlatformSupport) {
+  EXPECT_TRUE(mic::enabled());
+
+  config::audio.mic_passthrough = false;
+  EXPECT_FALSE(mic::enabled());
+  EXPECT_FALSE(mic::available());
+
+  config::audio.mic_passthrough = true;
+  mic::set_status_provider_for_tests([] {
+    return platf::virtual_mic_status_e::unsupported;
+  });
+  EXPECT_FALSE(mic::enabled());
+
+  mic::set_status_provider_for_tests([] {
+    return platf::virtual_mic_status_e::not_installed;
+  });
+  EXPECT_TRUE(mic::enabled());
+}
+
 TEST_F(MicStream, AnnounceWithoutBoundSocketDoesNotKeepClaim) {
-  mic::on_announce(mic::client_feature_flag, true, 3, test_key());
+  mic::on_announce(mic::client_feature_flag, true, 3, test_key(), always_running);
   EXPECT_FALSE(mic::owned());
   EXPECT_EQ(sinks->created, 0);
 }
@@ -371,7 +413,7 @@ TEST_F(MicStream, AnnounceSurvivesMissingVirtualMic) {
   mic::set_sink_factory_for_tests([] {
     return std::unique_ptr<platf::virtual_mic_t> {};
   });
-  mic::on_announce(mic::client_feature_flag, true, 4, test_key());
+  mic::on_announce(mic::client_feature_flag, true, 4, test_key(), always_running);
   EXPECT_FALSE(mic::owned());
   EXPECT_TRUE(mic::available());
 }

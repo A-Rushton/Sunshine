@@ -2093,7 +2093,7 @@ namespace stream {
       return -1;
     }
 
-    if (platf::virtual_mic_status() != platf::virtual_mic_status_e::unsupported) {
+    if (mic::enabled()) {
       ctx.mic_sock = std::make_unique<mic::socket_t>(ctx.io_context, net::map_port(MIC_STREAM_PORT), bind_addr);
     }
 

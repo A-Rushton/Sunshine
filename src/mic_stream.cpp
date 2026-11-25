@@ -80,6 +80,10 @@ namespace mic {
     return !reg.owner && (!reg.socket || reg.socket->bound());
   }
 
+  bool enabled() {
+    return config::audio.mic_passthrough && current_status() != platf::virtual_mic_status_e::unsupported;
+  }
+
   bool try_claim(std::uint32_t launch_session_id) {
     auto &reg = registry();
     std::lock_guard lg {reg.mutex};
@@ -280,13 +284,17 @@ namespace mic {
     session->sink->reset();
   }
 
-  void on_announce(std::uint32_t ml_feature_flags, bool mic_setup, std::uint32_t launch_session_id, const crypto::aes_t &key) {
+  void on_announce(std::uint32_t ml_feature_flags, bool mic_setup, std::uint32_t launch_session_id, const crypto::aes_t &key, const std::function<bool()> &still_running) {
     if (!should_claim(ml_feature_flags, mic_setup)) {
       return;
     }
 
     auto &reg = registry();
     std::lock_guard lg {reg.mutex};
+    if (!still_running()) {
+      BOOST_LOG(debug) << "Session "sv << launch_session_id << " stopped before it could claim the microphone"sv;
+      return;
+    }
     if (reg.owner) {
       BOOST_LOG(info) << "mic already owned by another session"sv;
       return;

@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <format>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -299,6 +300,10 @@ TEST(RtspAnnounceTest, ValidatesH263PlusDimensionsAfterApplyingResolutionCap) {
 }
 
 namespace {
+  const std::function<bool()> always_running = [] {
+    return true;
+  };
+
   using rtsp_handler_t = void (*)(rtsp_stream::rtsp_server_t *, boost::asio::ip::tcp::socket &, rtsp_stream::launch_session_t &, rtsp_stream::msg_t &&);
 
   std::string run_handler(rtsp_handler_t handler, rtsp_stream::launch_session_t &session, std::string message) {
@@ -443,8 +448,8 @@ TEST_F(MicRtsp, AnnounceDoesNotClaimWithoutSetup) {
   boost::asio::io_context io;
   mic::socket_t socket {io, 0, boost::asio::ip::address_v4::loopback()};
   ASSERT_TRUE(socket.bound());
-  mic::on_announce(mic::client_feature_flag, false, 1, crypto::aes_t(16));
-  mic::on_announce(0, true, 2, crypto::aes_t(16));
+  mic::on_announce(mic::client_feature_flag, false, 1, crypto::aes_t(16), always_running);
+  mic::on_announce(0, true, 2, crypto::aes_t(16), always_running);
   EXPECT_FALSE(mic::owned());
   EXPECT_EQ(sinks_created, 0);
 }
@@ -457,9 +462,9 @@ TEST_F(MicRtsp, SecondAnnounceDoesNotClaim) {
   mic::socket_t socket {io, 0, boost::asio::ip::address_v4::loopback()};
   ASSERT_TRUE(socket.bound());
 
-  mic::on_announce(mic::client_feature_flag, true, 1, crypto::aes_t(16));
+  mic::on_announce(mic::client_feature_flag, true, 1, crypto::aes_t(16), always_running);
   ASSERT_TRUE(mic::owned());
-  mic::on_announce(mic::client_feature_flag, true, 2, crypto::aes_t(16));
+  mic::on_announce(mic::client_feature_flag, true, 2, crypto::aes_t(16), always_running);
   EXPECT_EQ(sinks_created, 1);
 
   mic::on_session_stop(socket, 2);
