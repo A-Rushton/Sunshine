@@ -642,6 +642,8 @@ namespace platf {
   OSStatus pidStatus = AudioObjectGetPropertyData(kAudioObjectSystemObject, &pidAddress, sizeof(selfPid), &selfPid, &processSize, &selfProcess);
   if (pidStatus == noErr && selfProcess != kAudioObjectUnknown) {
     excludeProcesses = @[@(selfProcess)];
+  } else if (pidStatus == noErr) {
+    BOOST_LOG(warning) << "Unable to exclude Sunshine from the system audio tap: process object not found"sv;
   } else {
     BOOST_LOG(warning) << "Unable to exclude Sunshine from the system audio tap: "sv << ca::Status(pidStatus);
   }
