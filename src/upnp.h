@@ -6,6 +6,8 @@
 
 // lib includes
 #include <miniupnpc/miniupnpc.h>
+#include <string>
+#include <vector>
 
 // local includes
 #include "platform/common.h"
@@ -19,6 +21,19 @@ namespace upnp {
   constexpr auto IPv6 = 1;  ///< I pv6.
   constexpr auto PORT_MAPPING_LIFETIME = 3600s;  ///< GameStream port offset for port mapping lifetime.
   constexpr auto REFRESH_INTERVAL = 120s;  ///< Protocol or platform constant for refresh interval.
+
+  /**
+   * @brief UPnP port mapping description and lease state.
+   */
+  struct mapping_t {
+    struct {
+      std::string wan;  ///< External gateway port exposed by the mapping.
+      std::string lan;  ///< Internal Sunshine port targeted by the mapping.
+      std::string proto;  ///< Transport protocol used by the mapping.
+    } port;  ///< WAN/LAN/protocol tuple for the mapped port.
+
+    std::string description;  ///< Human-readable UPnP lease description advertised to the gateway.
+  };
 
   /**
    * @brief Owning pointer to miniupnpc device discovery results.
@@ -71,6 +86,13 @@ namespace upnp {
    * @retval igd_status_e::unknown_device An UPnP device has been found but was not recognized as an IGD.
    */
   igd_status_e UPNP_GetValidIGDStatus(device_t &device, urls_t *urls, IGDdatas *data, std::array<char, INET6_ADDRESS_STRLEN> &lan_addr);
+
+  /**
+   * @brief Build the port mappings Sunshine registers with the gateway for the current configuration.
+   *
+   * @return Mappings to keep registered.
+   */
+  std::vector<mapping_t> make_mappings();
 
   /**
    * @brief Start UPnP port mapping and return its shutdown guard.

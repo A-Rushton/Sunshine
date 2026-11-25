@@ -6,7 +6,18 @@
 // test includes
 #include "../tests_common.h"
 
+// standard includes
+#include <algorithm>
+#include <string>
+#include <string_view>
+#include <vector>
+
 // local includes
+#include <src/config.h>
+#include <src/mic_stream.h>
+#include <src/network.h>
+#include <src/rtsp.h>
+#include <src/stream.h>
 #include <src/upnp.h>
 
 TEST(UpnpIsValidIgdTest, RejectsNoIgd) {
@@ -39,4 +50,51 @@ TEST(UpnpIsValidIgdTest, RejectsOutOfRange) {
   ASSERT_FALSE(upnp::is_valid_igd(static_cast<upnp::igd_status_e>(-1)));
   ASSERT_FALSE(upnp::is_valid_igd(static_cast<upnp::igd_status_e>(5)));
   ASSERT_FALSE(upnp::is_valid_igd(static_cast<upnp::igd_status_e>(100)));
+}
+
+namespace {
+  bool has_udp_mapping(const std::vector<upnp::mapping_t> &mappings, std::string_view port) {
+    return std::ranges::any_of(mappings, [&](const upnp::mapping_t &mapping) {
+      return mapping.port.proto == "UDP" && mapping.port.wan == port && mapping.port.lan == port && mapping.description == "Sunshine - Microphone";
+    });
+  }
+
+  class UpnpMicMappingTest: public ::testing::Test {
+  protected:
+    void SetUp() override {
+      _setting = config::audio.mic_passthrough;
+      mic::set_status_provider_for_tests([this] {
+        return status;
+      });
+    }
+
+    void TearDown() override {
+      mic::set_status_provider_for_tests({});
+      config::audio.mic_passthrough = _setting;
+    }
+
+    platf::virtual_mic_status_e status = platf::virtual_mic_status_e::ready;
+
+  private:
+    bool _setting = true;
+  };
+}  // namespace
+
+TEST_F(UpnpMicMappingTest, MapsMicPortWhenEnabled) {
+  config::audio.mic_passthrough = true;
+  const auto port = std::to_string(net::map_port(stream::MIC_STREAM_PORT));
+  EXPECT_TRUE(has_udp_mapping(upnp::make_mappings(), port));
+}
+
+TEST_F(UpnpMicMappingTest, OmitsMicPortWhenSettingOff) {
+  config::audio.mic_passthrough = false;
+  const auto port = std::to_string(net::map_port(stream::MIC_STREAM_PORT));
+  EXPECT_FALSE(has_udp_mapping(upnp::make_mappings(), port));
+}
+
+TEST_F(UpnpMicMappingTest, OmitsMicPortWhenUnsupported) {
+  config::audio.mic_passthrough = true;
+  status = platf::virtual_mic_status_e::unsupported;
+  const auto port = std::to_string(net::map_port(stream::MIC_STREAM_PORT));
+  EXPECT_FALSE(has_udp_mapping(upnp::make_mappings(), port));
 }

@@ -402,6 +402,7 @@
     "port_alert_2": "Ports above 65535 are not available!",
     "port_desc": "Set the family of ports used by Sunshine",
     "port_http_port_note": "Use this port to connect with Moonlight.",
+    "port_microphone": "Microphone",
     "port_note": "Note",
     "port_port": "Port",
     "port_protocol": "Protocol",

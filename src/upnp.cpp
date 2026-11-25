@@ -15,6 +15,7 @@
 #include "confighttp.h"
 #include "globals.h"
 #include "logging.h"
+#include "mic_stream.h"
 #include "network.h"
 #include "nvhttp.h"
 #include "rtsp.h"
@@ -26,18 +27,36 @@ using namespace std::literals;
 
 namespace upnp {
 
-  /**
-   * @brief UPnP port mapping description and lease state.
-   */
-  struct mapping_t {
-    struct {
-      std::string wan;  ///< External gateway port exposed by the mapping.
-      std::string lan;  ///< Internal Sunshine port targeted by the mapping.
-      std::string proto;  ///< Transport protocol used by the mapping.
-    } port;  ///< WAN/LAN/protocol tuple for the mapped port.
+  std::vector<mapping_t> make_mappings() {
+    auto rtsp = std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT));
+    auto video = std::to_string(net::map_port(stream::VIDEO_STREAM_PORT));
+    auto audio = std::to_string(net::map_port(stream::AUDIO_STREAM_PORT));
+    auto control = std::to_string(net::map_port(stream::CONTROL_PORT));
+    auto gs_http = std::to_string(net::map_port(nvhttp::PORT_HTTP));
+    auto gs_https = std::to_string(net::map_port(nvhttp::PORT_HTTPS));
+    auto wm_http = std::to_string(net::map_port(confighttp::PORT_HTTPS));
 
-    std::string description;  ///< Human-readable UPnP lease description advertised to the gateway.
-  };
+    std::vector<mapping_t> mappings {
+      {{rtsp, rtsp, "TCP"s}, "Sunshine - RTSP"s},
+      {{video, video, "UDP"s}, "Sunshine - Video"s},
+      {{audio, audio, "UDP"s}, "Sunshine - Audio"s},
+      {{control, control, "UDP"s}, "Sunshine - Control"s},
+      {{gs_http, gs_http, "TCP"s}, "Sunshine - Client HTTP"s},
+      {{gs_https, gs_https, "TCP"s}, "Sunshine - Client HTTPS"s},
+    };
+
+    if (mic::enabled()) {
+      auto mic_port = std::to_string(net::map_port(stream::MIC_STREAM_PORT));
+      mappings.emplace_back(mapping_t {{mic_port, mic_port, "UDP"s}, "Sunshine - Microphone"s});
+    }
+
+    // Only map port for the Web Manager if it is configured to accept connection from WAN
+    if (net::from_enum_string(config::nvhttp.origin_web_ui_allowed) > net::LAN) {
+      mappings.emplace_back(mapping_t {{wm_http, wm_http, "TCP"s}, "Sunshine - Web UI"s});
+    }
+
+    return mappings;
+  }
 
   static std::string_view status_string(igd_status_e status) {
     using enum igd_status_e;
@@ -94,27 +113,7 @@ namespace upnp {
   class deinit_t: public platf::deinit_t {
   public:
     deinit_t() {
-      auto rtsp = std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT));
-      auto video = std::to_string(net::map_port(stream::VIDEO_STREAM_PORT));
-      auto audio = std::to_string(net::map_port(stream::AUDIO_STREAM_PORT));
-      auto control = std::to_string(net::map_port(stream::CONTROL_PORT));
-      auto gs_http = std::to_string(net::map_port(nvhttp::PORT_HTTP));
-      auto gs_https = std::to_string(net::map_port(nvhttp::PORT_HTTPS));
-      auto wm_http = std::to_string(net::map_port(confighttp::PORT_HTTPS));
-
-      mappings.assign({
-        {{rtsp, rtsp, "TCP"s}, "Sunshine - RTSP"s},
-        {{video, video, "UDP"s}, "Sunshine - Video"s},
-        {{audio, audio, "UDP"s}, "Sunshine - Audio"s},
-        {{control, control, "UDP"s}, "Sunshine - Control"s},
-        {{gs_http, gs_http, "TCP"s}, "Sunshine - Client HTTP"s},
-        {{gs_https, gs_https, "TCP"s}, "Sunshine - Client HTTPS"s},
-      });
-
-      // Only map port for the Web Manager if it is configured to accept connection from WAN
-      if (net::from_enum_string(config::nvhttp.origin_web_ui_allowed) > net::LAN) {
-        mappings.emplace_back(mapping_t {{wm_http, wm_http, "TCP"s}, "Sunshine - Web UI"s});
-      }
+      mappings = make_mappings();
 
       // Start the mapping thread
       upnp_thread = std::jthread {&deinit_t::upnp_thread_proc, this};

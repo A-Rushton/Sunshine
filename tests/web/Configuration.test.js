@@ -118,6 +118,23 @@ describe('network configuration', () => {
     expect(tableText).not.toContain('NaN')
   })
 
+  it.each([
+    ['macos', true],
+    ['windows', false],
+    ['linux', false],
+  ])('lists the microphone port only on macOS (%s)', (platform, expected) => {
+    const wrapper = mount(Network, {
+      props: {
+        platform,
+        config: { upnp: false, dscp_tagging: 'enabled' },
+      },
+      global: globalOptions,
+    })
+
+    const rows = wrapper.findAll('tbody tr').map(row => row.text())
+    expect(rows.some(row => row.includes('48001') && row.includes('config.port_microphone'))).toBe(expected)
+  })
+
   it('toggles DSCP tagging between enabled and disabled', async () => {
     const config = { upnp: false, dscp_tagging: 'enabled' }
     const wrapper = mount(Network, {
