@@ -182,6 +182,8 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/mic_jitter_buffer.h"
         "${CMAKE_SOURCE_DIR}/src/mic_protocol.cpp"
         "${CMAKE_SOURCE_DIR}/src/mic_protocol.h"
+        "${CMAKE_SOURCE_DIR}/src/mic_receiver.cpp"
+        "${CMAKE_SOURCE_DIR}/src/mic_receiver.h"
         "${CMAKE_SOURCE_DIR}/src/platform/common.h"
         "${CMAKE_SOURCE_DIR}/src/platform/permissions.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/permissions.h"
