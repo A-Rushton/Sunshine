@@ -633,7 +633,18 @@ namespace platf {
   using namespace std::literals;
 
   BOOST_LOG(debug) << "Creating tap description for "sv << (int) channels << " channels (using stereo tap)"sv;
+  // Exclude ourselves so audio Sunshine plays (the virtual mic feed) isn't streamed back to the client
   NSArray *excludeProcesses = @[];
+  AudioObjectPropertyAddress pidAddress = {kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+  pid_t selfPid = getpid();
+  AudioObjectID selfProcess = kAudioObjectUnknown;
+  UInt32 processSize = sizeof(selfProcess);
+  OSStatus pidStatus = AudioObjectGetPropertyData(kAudioObjectSystemObject, &pidAddress, sizeof(selfPid), &selfPid, &processSize, &selfProcess);
+  if (pidStatus == noErr && selfProcess != kAudioObjectUnknown) {
+    excludeProcesses = @[@(selfProcess)];
+  } else {
+    BOOST_LOG(warning) << "Unable to exclude Sunshine from the system audio tap: "sv << ca::Status(pidStatus);
+  }
 
   // Always use stereo tap - it handles mono by duplicating to left/right channels
   CATapDescription *tapDescription = [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:excludeProcesses];
