@@ -26,6 +26,7 @@
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
+#include "mic_stream.h"
 #include "network.h"
 #include "platform/common.h"
 #include "process.h"
@@ -490,6 +491,7 @@ namespace stream {
 
     udp::socket video_sock {io_context};  ///< UDP socket bound for video packet transmission.
     udp::socket audio_sock {io_context};  ///< UDP socket bound for audio packet transmission.
+    std::unique_ptr<mic::socket_t> mic_sock;  ///< UDP socket receiving the client microphone, when the platform has a virtual microphone.
 
     control_server_t control_server;  ///< ENet server for GameStream control packets.
   };
@@ -2091,6 +2093,10 @@ namespace stream {
       return -1;
     }
 
+    if (platf::virtual_mic_status() != platf::virtual_mic_status_e::unsupported) {
+      ctx.mic_sock = std::make_unique<mic::socket_t>(ctx.io_context, net::map_port(MIC_STREAM_PORT), bind_addr);
+    }
+
     ctx.message_queue_queue = std::make_shared<message_queue_queue_t::element_type>(30);
 
     ctx.video_thread = std::jthread {videoBroadcastThread, std::ref(ctx.video_sock)};
@@ -2128,6 +2134,7 @@ namespace stream {
 
     BOOST_LOG(debug) << "Waiting for main listening thread to end..."sv;
     ctx.recv_thread.join();
+    ctx.mic_sock.reset();
     BOOST_LOG(debug) << "Waiting for main video thread to end..."sv;
     ctx.video_thread.join();
     BOOST_LOG(debug) << "Waiting for main audio thread to end..."sv;
@@ -2315,6 +2322,12 @@ namespace stream {
       // Reset input on session stop to avoid stuck repeated keys
       BOOST_LOG(debug) << "Resetting Input..."sv;
       input::reset(session.input);
+
+      if (session.broadcast_ref && session.broadcast_ref->mic_sock) {
+        mic::on_session_stop(*session.broadcast_ref->mic_sock, session.launch_session_id);
+      } else {
+        mic::release(session.launch_session_id);
+      }
 
       // If this is the last session, invoke the platform callbacks
       if (--running_sessions == 0) {

@@ -12,6 +12,8 @@
 
 // standard includes
 #include <array>
+#include <cstdint>
+#include <memory>
 #include <format>
 #include <string>
 #include <utility>
@@ -26,7 +28,10 @@ extern "C" {
 // local includes
 #include <src/audio.h>
 #include <src/config.h>
+#include <src/mic_stream.h>
+#include <src/network.h>
 #include <src/rtsp.h>
+#include <src/stream.h>
 #include <src/video.h>
 
 /**
@@ -90,6 +95,15 @@ namespace rtsp_stream {
    * @param req Request to handle.
    */
   void cmd_describe(rtsp_server_t *, boost::asio::ip::tcp::socket &sock, launch_session_t &session, msg_t &&req);
+
+  /**
+   * @brief Respond to SETUP through the common dispatcher signature.
+   * @param server RTSP server, unused by SETUP.
+   * @param sock Connected client socket.
+   * @param session Launch session.
+   * @param req Request to handle.
+   */
+  void cmd_setup(rtsp_server_t *server, boost::asio::ip::tcp::socket &sock, launch_session_t &session, msg_t &&req);
 
   /**
    * @brief Validate ANNOUNCE input before creating a stream.
@@ -282,4 +296,174 @@ TEST(RtspAnnounceTest, ValidatesH263PlusDimensionsAfterApplyingResolutionCap) {
     ASSERT_EQ(read_error, boost::asio::error::eof);
     EXPECT_TRUE(response.starts_with(std::format("RTSP/1.0 {} ", test_case.status))) << response;
   }
+}
+
+namespace {
+  using rtsp_handler_t = void (*)(rtsp_stream::rtsp_server_t *, boost::asio::ip::tcp::socket &, rtsp_stream::launch_session_t &, rtsp_stream::msg_t &&);
+
+  std::string run_handler(rtsp_handler_t handler, rtsp_stream::launch_session_t &session, std::string message) {
+    using boost::asio::ip::tcp;
+
+    rtsp_stream::msg_t request {new RTSP_MESSAGE {}};
+    EXPECT_EQ(parseRtspMessage(request.get(), message.data(), message.size()), RTSP_ERROR_SUCCESS);
+
+    boost::asio::io_context io;
+    tcp::acceptor acceptor {io, {boost::asio::ip::address_v4::loopback(), 0}};
+    tcp::socket client {io};
+    client.connect(acceptor.local_endpoint());
+    auto server_socket = acceptor.accept();
+    handler(nullptr, server_socket, session, std::move(request));
+    server_socket.shutdown(tcp::socket::shutdown_send);
+
+    std::string response;
+    boost::system::error_code read_error;
+    boost::asio::read(client, boost::asio::dynamic_buffer(response), read_error);
+    EXPECT_EQ(read_error, boost::asio::error::eof);
+    return response;
+  }
+
+  std::uint32_t advertised_feature_flags(const std::string &response) {
+    const std::string prefix = "a=x-ss-general.featureFlags:";
+    const auto start = response.find(prefix);
+    EXPECT_NE(start, std::string::npos);
+    if (start == std::string::npos) {
+      return 0;
+    }
+    return (std::uint32_t) std::stoul(response.substr(start + prefix.size()));
+  }
+
+  struct null_mic_t: platf::virtual_mic_t {
+    void submit(std::span<const float>) override {
+    }
+
+    void reset() override {
+    }
+  };
+
+  class MicRtsp: public ::testing::Test {
+  protected:
+    void SetUp() override {
+      _setting = config::audio.mic_passthrough;
+      config::audio.mic_passthrough = true;
+      set_status(platf::virtual_mic_status_e::ready);
+      mic::set_sink_factory_for_tests([this] {
+        sinks_created++;
+        return std::make_unique<null_mic_t>();
+      });
+    }
+
+    void TearDown() override {
+      for (std::uint32_t id = 0; id < 8; id++) {
+        mic::release(id);
+      }
+      mic::set_status_provider_for_tests({});
+      mic::set_sink_factory_for_tests({});
+      config::audio.mic_passthrough = _setting;
+    }
+
+    static void set_status(platf::virtual_mic_status_e status) {
+      mic::set_status_provider_for_tests([status] {
+        return status;
+      });
+    }
+
+    int sinks_created = 0;
+
+  private:
+    bool _setting = true;
+  };
+
+  constexpr auto setup_mic = "SETUP streamid=mic/0/0 RTSP/1.0\r\nCSeq: 5\r\n\r\n";
+  constexpr auto describe = "DESCRIBE rtsp://localhost RTSP/1.0\r\nCSeq: 4\r\n\r\n";
+}  // namespace
+
+/**
+ * @brief DESCRIBE carries the host mic bit exactly when the mic can be offered.
+ */
+TEST_F(MicRtsp, DescribeAdvertisesOnlyWhenAvailable) {
+  rtsp_stream::launch_session_t session {};
+  EXPECT_EQ(advertised_feature_flags(run_handler(&rtsp_stream::cmd_describe, session, describe)) & mic::host_feature_flag, mic::host_feature_flag);
+
+  set_status(platf::virtual_mic_status_e::not_installed);
+  EXPECT_EQ(advertised_feature_flags(run_handler(&rtsp_stream::cmd_describe, session, describe)) & mic::host_feature_flag, 0U);
+
+  set_status(platf::virtual_mic_status_e::ready);
+  config::audio.mic_passthrough = false;
+  EXPECT_EQ(advertised_feature_flags(run_handler(&rtsp_stream::cmd_describe, session, describe)) & mic::host_feature_flag, 0U);
+
+  config::audio.mic_passthrough = true;
+  ASSERT_TRUE(mic::try_claim(1));
+  EXPECT_EQ(advertised_feature_flags(run_handler(&rtsp_stream::cmd_describe, session, describe)) & mic::host_feature_flag, 0U);
+}
+
+/**
+ * @brief SETUP of the mic stream is refused unless the mic can be offered, leaving the session untouched.
+ */
+TEST_F(MicRtsp, SetupMicReturns404WhenUnavailable) {
+  for (const auto status : {platf::virtual_mic_status_e::unsupported, platf::virtual_mic_status_e::not_installed, platf::virtual_mic_status_e::installed_not_loaded}) {
+    set_status(status);
+    rtsp_stream::launch_session_t session {};
+    const auto response = run_handler(&rtsp_stream::cmd_setup, session, setup_mic);
+    EXPECT_TRUE(response.starts_with("RTSP/1.0 404 ")) << response;
+    EXPECT_FALSE(session.mic_setup);
+  }
+
+  set_status(platf::virtual_mic_status_e::ready);
+  ASSERT_TRUE(mic::try_claim(1));
+  rtsp_stream::launch_session_t session {};
+  const auto response = run_handler(&rtsp_stream::cmd_setup, session, setup_mic);
+  EXPECT_TRUE(response.starts_with("RTSP/1.0 404 ")) << response;
+  EXPECT_FALSE(session.mic_setup);
+}
+
+/**
+ * @brief SETUP of the mic stream returns the mapped mic port and marks the RTSP session.
+ */
+TEST_F(MicRtsp, SetupMicReturnsPortWhenAvailable) {
+  rtsp_stream::launch_session_t session {};
+  session.av_ping_payload = "0123456789ABCDEF";
+  const auto response = run_handler(&rtsp_stream::cmd_setup, session, setup_mic);
+  EXPECT_TRUE(response.starts_with("RTSP/1.0 200 OK\r\n")) << response;
+  EXPECT_NE(response.find(std::format("Transport: server_port={}\r\n", net::map_port(stream::MIC_STREAM_PORT))), std::string::npos) << response;
+  EXPECT_EQ(net::map_port(stream::MIC_STREAM_PORT), net::map_port(12));
+  EXPECT_NE(response.find("X-SS-Ping-Payload: 0123456789ABCDEF\r\n"), std::string::npos) << response;
+  EXPECT_TRUE(session.mic_setup);
+}
+
+/**
+ * @brief ANNOUNCE claims the mic only when the client set the mic bit and did the mic SETUP.
+ */
+TEST_F(MicRtsp, AnnounceDoesNotClaimWithoutSetup) {
+  EXPECT_TRUE(mic::should_claim(mic::client_feature_flag, true));
+  EXPECT_TRUE(mic::should_claim(mic::client_feature_flag | 0x1, true));
+  EXPECT_FALSE(mic::should_claim(mic::client_feature_flag, false));
+  EXPECT_FALSE(mic::should_claim(0, true));
+  EXPECT_FALSE(mic::should_claim(0x7fffffff, true));
+
+  boost::asio::io_context io;
+  mic::socket_t socket {io, 0, boost::asio::ip::address_v4::loopback()};
+  ASSERT_TRUE(socket.bound());
+  mic::on_announce(mic::client_feature_flag, false, 1, crypto::aes_t(16));
+  mic::on_announce(0, true, 2, crypto::aes_t(16));
+  EXPECT_FALSE(mic::owned());
+  EXPECT_EQ(sinks_created, 0);
+}
+
+/**
+ * @brief A second ANNOUNCE while another session owns the mic neither claims nor attaches.
+ */
+TEST_F(MicRtsp, SecondAnnounceDoesNotClaim) {
+  boost::asio::io_context io;
+  mic::socket_t socket {io, 0, boost::asio::ip::address_v4::loopback()};
+  ASSERT_TRUE(socket.bound());
+
+  mic::on_announce(mic::client_feature_flag, true, 1, crypto::aes_t(16));
+  ASSERT_TRUE(mic::owned());
+  mic::on_announce(mic::client_feature_flag, true, 2, crypto::aes_t(16));
+  EXPECT_EQ(sinks_created, 1);
+
+  mic::on_session_stop(socket, 2);
+  EXPECT_TRUE(mic::owned());
+  mic::on_session_stop(socket, 1);
+  EXPECT_FALSE(mic::owned());
 }

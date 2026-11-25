@@ -27,6 +27,7 @@ extern "C" {
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
+#include "mic_stream.h"
 #include "network.h"
 #include "nvhttp.h"
 #include "rtsp.h"
@@ -894,7 +895,7 @@ namespace rtsp_stream {
     std::stringstream ss;
 
     // Tell the client about our supported features
-    ss << "a=x-ss-general.featureFlags:" << (uint32_t) platf::get_capabilities() << std::endl;
+    ss << "a=x-ss-general.featureFlags:" << ((uint32_t) platf::get_capabilities() | (mic::available() ? mic::host_feature_flag : 0)) << std::endl;
 
     // Always request new control stream encryption if the client supports it
     uint32_t encryption_flags_supported = SS_ENC_CONTROL_V2 | SS_ENC_AUDIO;
@@ -991,6 +992,9 @@ namespace rtsp_stream {
       port = net::map_port(stream::VIDEO_STREAM_PORT);
     } else if (type == "control"sv) {
       port = net::map_port(stream::CONTROL_PORT);
+    } else if (type == mic::stream_type && mic::available()) {
+      port = net::map_port(stream::MIC_STREAM_PORT);
+      session.mic_setup = true;
     } else {
       cmd_not_found(sock, session, std::move(req));
 
@@ -1295,6 +1299,8 @@ namespace rtsp_stream {
       respond(sock, session, &option, 500, "Internal Server Error", req->sequenceNumber, {});
       return;
     }
+
+    mic::on_announce((uint32_t) config.mlFeatureFlags, session.mic_setup, session.id, session.gcm_key);
 
     respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});
   }
