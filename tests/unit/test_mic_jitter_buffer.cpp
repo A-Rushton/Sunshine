@@ -66,8 +66,10 @@ namespace {
   constexpr long kMaxAgeSamples = kRate * 40 / 1000;
 
   // Fails if any played sample is older than 40 ms relative to the newest pushed sample.
+  // The first kFade samples may blend in the last pre-resync sample and are not checked.
   void expect_fresh(const std::vector<float> &out, const ramp_source_t &source, int iteration) {
-    for (float s : out) {
+    for (std::size_t i = kFade; i < out.size(); ++i) {
+      const float s = out[i];
       if (s != 0.0f) {
         ASSERT_LE(source.last() - static_cast<long>(s), kMaxAgeSamples) << "iteration " << iteration;
       }
@@ -462,6 +464,24 @@ TEST(MicJitterBuffer, ResumeDuringRampDoesNotJump) {
   EXPECT_LE(max_step(next, out.back()), 1.0f / 100);
 }
 
+TEST(MicJitterBuffer, OverflowWhilePlayingBlendsWithoutStep) {
+  audio::mic_jitter_buffer_t buffer;
+  ramp_source_t source;
+  std::vector<float> out(kFrame);
+  for (int i = 0; i < 10; ++i) {
+    buffer.push(std::vector<float>(kFrame, 1.0f));
+    buffer.pull(out);
+  }
+  ASSERT_EQ(out.back(), 1.0f);
+
+  buffer.push(std::vector<float>(kRate / 2, -1.0f));  // far above max while playing
+  ASSERT_EQ(buffer.overflows(), 1u);
+  buffer.pull(out);
+
+  EXPECT_LE(max_step(out, 1.0f), 2.0f / kFade + 1e-6f);
+  EXPECT_EQ(out.back(), -1.0f);
+}
+
 TEST(MicJitterBuffer, CompensationIsInaudible) {
   audio::mic_jitter_buffer_t buffer;
   sine_source_t source;
@@ -544,13 +564,21 @@ TEST(MicJitterBuffer, ConcurrentProducerAndConsumerKeepOrder) {
   std::atomic<long> nonzero {0};
 
   std::thread consumer([&] {
-    std::vector<float> out(48);
+    std::vector<float> out(256);
     float previous = 0.0f;
+    int settle = 0;
+    auto events = buffer.underruns() + buffer.overflows();
     while (!done.load()) {
-      const auto underruns = buffer.underruns();
       buffer.pull(out);
-      if (buffer.underruns() != underruns) {  // ramp-out samples descend by design
-        previous = 0.0f;
+      // Ramps to silence descend by design: ignore ordering while one can still be playing.
+      const auto now = buffer.underruns() + buffer.overflows();
+      if (now != events) {
+        events = now;
+        settle = 3;
+      }
+      if (settle > 0) {
+        --settle;
+        previous = out.back();
         continue;
       }
       for (float s : out) {

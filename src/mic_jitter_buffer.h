@@ -20,7 +20,8 @@ namespace audio {
    * clock and the consumer's device clock. Drift is corrected by dropping or duplicating one
    * sample at a time through a short crossfade; gross overflow resyncs to the target latency
    * and underrun re-buffers to the target before resuming. Audio fades in over 2.5 ms whenever it
-   * starts and ramps to silence over 2.5 ms when it stops, so gaps never click.
+   * starts, ramps to silence over 2.5 ms when it stops, and blends from the last delivered sample over
+   * 2.5 ms after an overflow resync, so these transitions do not step.
    *
    * Threading contract: push() and reset() are called only from the producer thread, pull()
    * only from the consumer thread; reset() is applied by the consumer at the start of its next pull().
@@ -130,7 +131,8 @@ namespace audio {
     std::uint64_t since_adjust_ = 0;
     std::uint64_t crossfade_pos_ = 0;
     int crossfade_dir_ = 0;  ///< +1 drops a sample, -1 duplicates one, 0 when inactive.
-    std::uint64_t fade_in_pos_ = 0;  ///< Fade-in progress; complete once it reaches fade_samples_.
+    std::uint64_t fade_in_pos_ = 0;  ///< Blend progress from fade_from_; complete once it reaches fade_samples_.
+    float fade_from_ = 0.0f;  ///< Value the blend starts from: silence when audio starts, the last delivered sample on resync.
     std::uint64_t ramp_remaining_ = 0;  ///< Samples left in the ramp from the last delivered sample to silence.
     bool ramp_pending_ = false;  ///< Audio just stopped; the ramp starts from the last delivered sample.
     float ramp_from_ = 0.0f;

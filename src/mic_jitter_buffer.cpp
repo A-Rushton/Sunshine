@@ -67,7 +67,8 @@ namespace audio {
       if (fade_in_pos_ >= fade_samples_) {
         break;
       }
-      sample *= static_cast<float>(++fade_in_pos_) / static_cast<float>(fade_samples_);
+      const float gain = static_cast<float>(++fade_in_pos_) / static_cast<float>(fade_samples_);
+      sample = fade_from_ + (sample - fade_from_) * gain;
     }
   }
 
@@ -164,6 +165,11 @@ namespace audio {
       read_ = skip;
       crossfade_dir_ = 0;
       reseed = true;
+      if (state_ == state_e::playing) {
+        // Blend from the last delivered sample; the discarded slots may already be overwritten.
+        fade_in_pos_ = 0;
+        fade_from_ = last_out_;
+      }
     }
 
     const auto write = write_pos_.load(std::memory_order_acquire);
@@ -178,6 +184,7 @@ namespace audio {
       }
       state_ = state_e::playing;
       fade_in_pos_ = 0;
+      fade_from_ = 0.0f;
       since_adjust_ = 0;
       reseed = true;
     }
