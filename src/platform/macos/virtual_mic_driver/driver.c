@@ -239,7 +239,6 @@ static OSStatus device_property(const vmic_device_t *device, const AudioObjectPr
     case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
       PUT_SCALAR(UInt32, 0);
     case kAudioDevicePropertyLatency:
-      PUT_SCALAR(UInt32, device->is_hidden == 0 && address->mScope == kAudioObjectPropertyScopeInput ? VMIC_LOOPBACK_OFFSET_FRAMES : 0);
     case kAudioDevicePropertySafetyOffset:
       PUT_SCALAR(UInt32, 0);
     case kAudioDevicePropertyNominalSampleRate:
