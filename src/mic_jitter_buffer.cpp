@@ -15,6 +15,7 @@ namespace audio {
   namespace {
     constexpr double kWatermarkSeconds = 0.005;
     constexpr double kSmoothingSeconds = 0.5;
+    constexpr int kFadeDivisor = 400;  // 2.5 ms
 
     std::uint64_t samples_for(int sample_rate, std::chrono::milliseconds duration) {
       return static_cast<std::uint64_t>(sample_rate) * static_cast<std::uint64_t>(duration.count()) / 1000;
@@ -38,10 +39,36 @@ namespace audio {
       mask_ {capacity_ - 1},
       crossfade_samples_ {std::max<std::uint64_t>(8, static_cast<std::uint64_t>(sample_rate) / 1000)},
       adjust_interval_ {std::max(crossfade_samples_ + 1, static_cast<std::uint64_t>(sample_rate) / 200)},
+      fade_samples_ {std::max<std::uint64_t>(1, static_cast<std::uint64_t>(sample_rate) / kFadeDivisor)},
       high_watermark_ {static_cast<double>(target_samples_) + sample_rate * kWatermarkSeconds},
       low_watermark_ {static_cast<double>(target_samples_) - sample_rate * kWatermarkSeconds},
       smoothing_samples_ {sample_rate * kSmoothingSeconds},
-      ring_ {std::make_unique<float[]>(capacity_)} {
+      ring_ {std::make_unique<float[]>(capacity_)},
+      fade_in_pos_ {fade_samples_} {
+  }
+
+  void mic_jitter_buffer_t::render_silence(std::span<float> out) noexcept {
+    if (ramp_pending_) {
+      ramp_pending_ = false;
+      ramp_remaining_ = fade_samples_;
+      ramp_from_ = last_out_;
+    }
+    for (auto &sample : out) {
+      if (ramp_remaining_ > 0) {
+        sample = ramp_from_ * static_cast<float>(--ramp_remaining_) / static_cast<float>(fade_samples_);
+      } else {
+        sample = 0.0f;
+      }
+    }
+  }
+
+  void mic_jitter_buffer_t::apply_fade_in(std::span<float> audio) noexcept {
+    for (auto &sample : audio) {
+      if (fade_in_pos_ >= fade_samples_) {
+        break;
+      }
+      sample *= static_cast<float>(++fade_in_pos_) / static_cast<float>(fade_samples_);
+    }
   }
 
   float mic_jitter_buffer_t::sample_at(std::uint64_t position) const noexcept {
@@ -126,6 +153,7 @@ namespace audio {
     const auto reset_seq = reset_seq_.load(std::memory_order_acquire);
     if (reset_seq != reset_seen_) {
       reset_seen_ = reset_seq;
+      ramp_pending_ = ramp_pending_ || state_ == state_e::playing;
       state_ = state_e::idle;
       crossfade_dir_ = 0;
     }
@@ -140,14 +168,16 @@ namespace audio {
 
     const auto write = write_pos_.load(std::memory_order_acquire);
     if (state_ != state_e::playing) {
-      if (write - read_ < target_samples_) {
-        std::fill(out.begin(), out.end(), 0.0f);
+      // A ramp to silence in progress finishes before audio resumes, so the output never jumps.
+      if (write - read_ < target_samples_ || ramp_remaining_ > 0 || ramp_pending_) {
+        render_silence(out);
         read_pos_.store(read_, std::memory_order_release);
         pulls_.store(++pull_count_, std::memory_order_relaxed);
         pull_active_.store(false, std::memory_order_release);
         return;
       }
       state_ = state_e::playing;
+      fade_in_pos_ = 0;
       since_adjust_ = 0;
       reseed = true;
     }
@@ -186,9 +216,9 @@ namespace audio {
 
       const auto avail = write - read_;
       if (avail == 0) {
-        std::fill(out.begin() + i, out.end(), 0.0f);
         underruns_.fetch_add(1, std::memory_order_relaxed);
         state_ = state_e::buffering;
+        ramp_pending_ = true;
         break;
       }
 
@@ -209,6 +239,12 @@ namespace audio {
       i += count;
       since_adjust_ += count;
     }
+
+    if (i > 0) {
+      apply_fade_in(out.first(i));
+      last_out_ = out[i - 1];
+    }
+    render_silence(out.subspan(i));
 
     read_pos_.store(read_, std::memory_order_release);
     pulls_.store(++pull_count_, std::memory_order_relaxed);

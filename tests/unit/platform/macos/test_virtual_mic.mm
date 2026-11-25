@@ -143,10 +143,14 @@ namespace {
     });
   }
 
+  constexpr std::size_t kFadeInFrames = SUNSHINE_VMIC_SAMPLE_RATE / 400;
+
+  // Audio starting after silence fades in linearly over the first kFadeInFrames samples.
   void expect_samples(std::span<const float> actual, std::span<const float> expected) {
     ASSERT_EQ(actual.size(), expected.size());
     for (std::size_t i = 0; i < actual.size(); ++i) {
-      ASSERT_NEAR(actual[i], expected[i], kTolerance) << "at frame " << i;
+      const float gain = std::min(1.0f, static_cast<float>(i + 1) / static_cast<float>(kFadeInFrames));
+      ASSERT_NEAR(actual[i], expected[i] * gain, kTolerance) << "at frame " << i;
     }
   }
 

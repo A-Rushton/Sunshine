@@ -19,7 +19,8 @@ namespace audio {
    * Absorbs bursty delivery from the network and slow drift between the client's capture
    * clock and the consumer's device clock. Drift is corrected by dropping or duplicating one
    * sample at a time through a short crossfade; gross overflow resyncs to the target latency
-   * and underrun re-buffers to the target before resuming.
+   * and underrun re-buffers to the target before resuming. Audio fades in over 2.5 ms whenever it
+   * starts and ramps to silence over 2.5 ms when it stops, so gaps never click.
    *
    * Threading contract: push() and reset() are called only from the producer thread, pull()
    * only from the consumer thread; reset() is applied by the consumer at the start of its next pull().
@@ -91,6 +92,8 @@ namespace audio {
     float sample_at(std::uint64_t position) const noexcept;
     void copy_out(std::uint64_t position, float *dest, std::size_t count) const noexcept;
     void write_in(std::uint64_t position, const float *src, std::size_t count) noexcept;
+    void render_silence(std::span<float> out) noexcept;
+    void apply_fade_in(std::span<float> audio) noexcept;
 
     const int sample_rate_;
     const std::uint64_t target_samples_;
@@ -99,6 +102,7 @@ namespace audio {
     const std::uint64_t mask_;
     const std::uint64_t crossfade_samples_;
     const std::uint64_t adjust_interval_;
+    const std::uint64_t fade_samples_;
     const double high_watermark_;
     const double low_watermark_;
     const double smoothing_samples_;
@@ -126,5 +130,10 @@ namespace audio {
     std::uint64_t since_adjust_ = 0;
     std::uint64_t crossfade_pos_ = 0;
     int crossfade_dir_ = 0;  ///< +1 drops a sample, -1 duplicates one, 0 when inactive.
+    std::uint64_t fade_in_pos_ = 0;  ///< Fade-in progress; complete once it reaches fade_samples_.
+    std::uint64_t ramp_remaining_ = 0;  ///< Samples left in the ramp from the last delivered sample to silence.
+    bool ramp_pending_ = false;  ///< Audio just stopped; the ramp starts from the last delivered sample.
+    float ramp_from_ = 0.0f;
+    float last_out_ = 0.0f;
   };
 }  // namespace audio
